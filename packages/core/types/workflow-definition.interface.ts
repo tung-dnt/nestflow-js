@@ -1,4 +1,5 @@
-import type { Duration, IBackoffRetryConfig, ITransitionEvent, IWorkflowEntity } from '@/core';
+import type { Duration, IBackoffRetryConfig, ITransitionEvent, IWorkflowEntity, OrchestratorService } from '@/core';
+import type { Logger } from '@nestjs/common';
 
 /**
  * Defines the structure of a workflow definition, which includes the following properties:
@@ -65,6 +66,11 @@ export interface IWorkflowDefinition<T, Event, State> {
    * handles persistence for this workflow's entities.
    */
   entityService: string;
+  /** Transition history options, used when a `WORKFLOW_HISTORY` provider is registered. */
+  history?: {
+    /** Store each event payload in its history entry. Payloads can hold personal data and grow receipts. */
+    payload?: boolean;
+  };
 }
 
 /**
@@ -80,6 +86,9 @@ export interface IWorkflowDefaultRoute {
   defaultHandler?: TDefaultHandler<unknown>;
   entityService: IWorkflowEntity;
   retryConfig?: IBackoffRetryConfig;
+  logger: Logger;
+  /** The orchestrator of the registration that provides the workflow; it holds that registration's payload validator, telemetry and history. */
+  owner: OrchestratorService;
 }
 
 /**

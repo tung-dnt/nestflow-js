@@ -42,12 +42,12 @@ transitAttempt(
 
 | Outcome | Behavior |
 |---------|----------|
-| Event already committed | Uses the stored receipt instead of running the handler. An `exhausted` receipt raises an exhaustion error. |
+| Event already committed | Uses the stored receipt instead of running the handler. An `exhausted` receipt raises `RetryExhaustedException`. |
 | Retryable handler error and `canRetry` is `true` | Releases the claim and returns `{ status: 'retry' }`. The adapter can schedule another attempt with the same ID. |
 | Retryable handler error and `canRetry` is `false` | Commits the failure state with an `exhausted` receipt and throws the handler error. Redelivery of that event reports exhaustion without running the handler. |
 | `UnretriableException` from the handler | Commits the failure state with an `unretriable` receipt and returns `{ status: 'final', state }`. |
 
-A busy claim raises `ConflictException` (HTTP 409). A missing entity, invalid event ID, unknown event, or invalid transition raises `BadRequestException`. If guards rule out an otherwise matching transition in an idle state, the attempt returns `idle` instead. Validation, guard, storage, and post-commit errors propagate without requesting a retry.
+A busy claim raises `ConflictException` (HTTP 409). A missing entity, invalid event ID, unknown event, invalid transition, or an event ID whose stored history entry names a different event raises `BadRequestException`. If guards rule out an otherwise matching transition in an idle state, the attempt returns `idle` instead. Validation, guard, storage, and post-commit errors propagate without requesting a retry.
 
 To process a single event directly:
 
