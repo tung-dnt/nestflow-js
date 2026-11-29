@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { IWorkflowEvent } from '@/core';
+import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
 import { deliverWorkflowMessage, type WorkflowConsumer } from './broker-delivery';
 import { InvalidWorkflowMessageError } from './message-workflow.adapter';
 
@@ -79,9 +80,10 @@ export function createRabbitMQAdapter<Delivery extends RabbitMQDelivery>({
     try {
       await deliverWorkflowMessage(consume, publish, raw);
     } catch (error) {
-      const invalid = error instanceof InvalidWorkflowMessageError;
-      channel.reject(message, !invalid);
-      if (!invalid) throw error;
+      // A spent retry budget is already committed as the failed state, so redelivery cannot change it.
+      const deadLetter = error instanceof InvalidWorkflowMessageError || error instanceof RetryExhaustedException;
+      channel.reject(message, !deadLetter);
+      if (!deadLetter) throw error;
       return true;
     }
     channel.ack(message);

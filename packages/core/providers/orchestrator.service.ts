@@ -27,7 +27,7 @@ import {
 } from '@nestjs/common';
 import { DiscoveryService } from '@nestjs/core';
 import { createHash } from 'node:crypto';
-import { defer, firstValueFrom, share, tap, type Observable } from 'rxjs';
+import { defer, firstValueFrom, type Observable } from 'rxjs';
 import type { IWorkflowEvent } from '../types/workflow-event.interface';
 import {
   WORKFLOW_TELEMETRY,
@@ -171,33 +171,29 @@ export class OrchestratorService implements OnModuleInit {
   transitAttempt(params: IWorkflowEvent, canRetry: false): Observable<TransitResult>;
   transitAttempt(params: IWorkflowEvent, canRetry: boolean): Observable<TransitResult | { status: 'retry' }>;
   transitAttempt(params: IWorkflowEvent, canRetry: boolean): Observable<TransitResult | { status: 'retry' }> {
-    // Keep the claim lifecycle running even if the only observer unsubscribes.
-    return defer(() => this.traceAttempt(params, canRetry).pipe(share({ resetOnRefCountZero: false })));
+    return defer(() => this.traceAttempt(params, canRetry));
   }
 
-  private traceAttempt(params: IWorkflowEvent, canRetry: boolean): Observable<TransitResult | { status: 'retry' }> {
+  private async traceAttempt(params: IWorkflowEvent, canRetry: boolean): Promise<TransitResult | { status: 'retry' }> {
     const route = this.routes.get(params.event);
     const telemetry = this.telemetry;
-    if (!telemetry) return defer(() => this.executeAttempt(params, canRetry, route));
+    if (!telemetry) return this.executeAttempt(params, canRetry, route);
 
     const context = route && { workflow: route.definition.name, event: params.event, attempt: params.attempt };
     const startedAtMs = Date.now();
     const start = performance.now();
-    const trace = (outcome: TransitionTrace['outcome']) => {
+    let outcome: TransitionTrace['outcome'] = 'error';
+    try {
+      const result = await this.executeAttempt(params, canRetry, route, context);
+      outcome = result.status;
+      if (context && outcome === 'retry') {
+        this.sendTelemetry(() => telemetry.log({ ...context, kind: 'retry_requested' }));
+      }
+      return result;
+    } finally {
       const durationMs = performance.now() - start;
       this.sendTelemetry(() => telemetry.trace({ ...context, startedAtMs, durationMs, outcome }));
-    };
-    return defer(() => this.executeAttempt(params, canRetry, route, context)).pipe(
-      tap({
-        next: ({ status }) => {
-          if (context && status === 'retry') {
-            this.sendTelemetry(() => telemetry.log({ ...context, kind: 'retry_requested' }));
-          }
-          trace(status);
-        },
-        error: () => trace('error'),
-      }),
-    );
+    }
   }
 
   private sendTelemetry(send: () => void | Promise<void>): void {
@@ -336,7 +332,7 @@ export class OrchestratorService implements OnModuleInit {
       } finally {
         if (!committed) {
           try {
-            await firstValueFrom(claim.release());
+            await firstValueFrom(claim.release(), { defaultValue: undefined });
           } catch (error) {
             if (!failure) throw error;
             throw transitionFailure('Could not release workflow transition claim', failure.cause, error);
