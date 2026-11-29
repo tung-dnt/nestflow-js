@@ -6,6 +6,9 @@
 - Require NestJS 12 and Node.js 22.12 or later.
 - Use Node.js 26 and pnpm for development and CI, with Vite+ for checks and tests. Run the Lambda example on Node.js 26.
 - Remove the stale `nestflow-js/event-bus` export and verify package imports from the packed archive.
+- Throw `RetryExhaustedException` when an event whose retry budget is spent is redelivered. Log each handler failure, and log an error when an entity service drops the history entry at commit.
+- Return the final state when cancellation is requested while the last handler runs. With a history provider, reject an `eventId` already used for a different event on the same entity.
+- Support several `WorkflowModule.register()` calls in one application by resolving each entity service in its workflow's own module.
 
 ## v0.1.15
 
