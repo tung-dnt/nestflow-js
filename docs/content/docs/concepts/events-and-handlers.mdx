@@ -80,7 +80,7 @@ You don't manually register handlers. When NestJS initializes:
 2. Scans all providers via `DiscoveryService.getProviders()`
 3. Reads `@Workflow` metadata from each class
 4. Reads `@OnEvent` metadata for handler registrations
-5. Resolves entity services via `ModuleRef.get()` using the DI token
+5. Resolves each entity service by its DI token in the module that provides the workflow
 6. Builds a routing table: event name → handler + definition + entity service
 
 This is fully automatic — decorate your classes, register them in `WorkflowModule.register()`, and everything is wired.
