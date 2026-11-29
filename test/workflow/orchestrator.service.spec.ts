@@ -556,6 +556,17 @@ describe('Workflow transition regressions', () => {
       }
     });
 
+    test('requests a retry when the handler throws a value that cannot be printed', async () => {
+      const { app, event, orchestrator } = await createWorkflow({
+        handle: async () => {
+          throw Object.create(null);
+        },
+      });
+      await app.init();
+
+      expect(await firstValueFrom(orchestrator.transitAttempt(event, true))).toEqual({ status: 'retry' });
+    });
+
     test('reports an entity service that drops the history entry at commit', async () => {
       const record = vi.fn<NonNullable<WorkflowHistory['record']>>().mockReturnValue(of(undefined));
       const { app, event, orchestrator, store } = await createWorkflow({

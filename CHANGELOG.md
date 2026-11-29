@@ -15,7 +15,7 @@
 - Add the `WORKFLOW_HISTORY` port. The orchestrator builds each history entry, the entity service stores it in the receipt, and results carry it for durable checkpoints. Payloads are recorded only with `history: { payload: true }`.
 - Throw `RetryExhaustedException` when an event whose retry budget is spent is redelivered. Log each handler failure, and log an error when an entity service drops the history entry at commit.
 - Return the final state when cancellation is requested while the last handler runs. With a history provider, reject an `eventId` already used for a different event on the same entity.
-- Support several `WorkflowModule.register()` calls in one application by resolving each entity service in its workflow's own module.
+- Support several `WorkflowModule.register()` calls in one application by resolving each entity service in its workflow's own module. Each workflow runs with its own registration's payload validator, telemetry and history.
 - The RabbitMQ adapter rejects a delivery that raises `RetryExhaustedException` without requeue. Other workflow errors are still requeued.
 
 ## v0.1.15
