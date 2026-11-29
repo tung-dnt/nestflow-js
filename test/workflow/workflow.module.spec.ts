@@ -15,7 +15,6 @@ class Store extends InMemoryWorkflowEntity<Entity, 'state'> {
   }
 }
 
-/** A module that owns one registration: its own entity token, workflow and event. */
 function createFeature(name: string) {
   const event = `${name}.finish`;
   const entityService = `entity.${name}`;

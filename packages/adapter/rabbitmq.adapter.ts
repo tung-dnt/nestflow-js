@@ -80,7 +80,6 @@ export function createRabbitMQAdapter<Delivery extends RabbitMQDelivery>({
     try {
       await deliverWorkflowMessage(consume, publish, raw);
     } catch (error) {
-      // A spent retry budget is already committed as the failed state, so redelivery cannot change it.
       const deadLetter = error instanceof InvalidWorkflowMessageError || error instanceof RetryExhaustedException;
       channel.reject(message, !deadLetter);
       if (!deadLetter) throw error;
