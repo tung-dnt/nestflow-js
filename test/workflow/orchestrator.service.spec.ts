@@ -14,12 +14,13 @@ import {
   type IWorkflowDefinition,
   type IWorkflowEvent,
   type PayloadValidator,
+  type TransitionCompletion,
   type TransitionLog,
   type TransitionTrace,
   type WorkflowTelemetry,
   type WorkflowHistory,
 } from '@/core';
-import { UnretriableException, WorkflowCancelledException } from '@/exception';
+import { RetryExhaustedException, UnretriableException, WorkflowCancelledException } from '@/exception';
 import { BadRequestException, ConflictException, Logger } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { afterEach, describe, expect, test, vi } from 'vite-plus/test';
@@ -34,6 +35,7 @@ type Definition = IWorkflowDefinition<Entity, string, State>;
 
 const orderUrn = 'order-a';
 const eventName = 'order.advance';
+const approveEventName = 'order.approve';
 const advance = (from: State, to: State) => ({ from: [from], to, event: eventName });
 
 function durableInput({ urn, event, eventId }: IWorkflowEvent<unknown>): DurableWorkflowEvent {
@@ -55,6 +57,7 @@ describe('Workflow transition regressions', () => {
     conditions,
     payloadValidator,
     handle = async () => {},
+    handleApprove = async () => {},
     beforeCommit,
     telemetry,
     history,
@@ -65,6 +68,7 @@ describe('Workflow transition regressions', () => {
     conditions?: Definition['conditions'];
     payloadValidator?: PayloadValidator;
     handle?: (eventId: string) => Promise<unknown>;
+    handleApprove?: () => Promise<unknown>;
     beforeCommit?: (state: State) => void;
     telemetry?: WorkflowTelemetry;
     history?: WorkflowHistory;
@@ -92,6 +96,11 @@ describe('Workflow transition regressions', () => {
       @WithRetry({ handler: 'advance', maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 1000 })
       async advance(@Payload({}) _payload: unknown, @EventId() deliveryId: string) {
         return handle(deliveryId);
+      }
+
+      @OnEvent(approveEventName)
+      async approve() {
+        return handleApprove();
       }
     }
 
@@ -483,6 +492,120 @@ describe('Workflow transition regressions', () => {
       } finally {
         log.mockRestore();
       }
+    });
+
+    test('reports retry exhaustion when a failed event is redelivered', async () => {
+      const failure = new Error('Gateway unavailable');
+      let handlerCalls = 0;
+      const { app, event, orchestrator } = await createWorkflow({
+        handle: async () => {
+          handlerCalls++;
+          throw failure;
+        },
+      });
+      await app.init();
+
+      await expect(firstValueFrom(orchestrator.transit(event))).rejects.toBe(failure);
+      await expect(firstValueFrom(orchestrator.transit({ ...event }))).rejects.toBeInstanceOf(RetryExhaustedException);
+      expect(handlerCalls).toBe(1);
+    });
+
+    test('returns the final state when cancellation is requested while the last handler runs', async () => {
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const { app, orchestrator, event } = await createWorkflow({
+        handle: async () => {
+          started.resolve();
+          await finish.promise;
+        },
+      });
+      await app.init();
+      const attempted = firstValueFrom(orchestrator.transit(event));
+      await started.promise;
+      try {
+        expect(await firstValueFrom(orchestrator.requestCancellation(event.event, event.urn))).toBe(true);
+      } finally {
+        finish.resolve();
+      }
+      expect(await attempted).toEqual({ status: 'final', state: 'done' });
+    });
+
+    test.each([
+      { error: new Error('ECONNRESET'), result: { status: 'retry' } },
+      { error: new UnretriableException('Card declined'), result: { status: 'final', state: 'failed' } },
+    ])('logs the handler error behind a $result.status result', async ({ error, result }) => {
+      const { app, event, orchestrator } = await createWorkflow({
+        handle: async () => {
+          throw error;
+        },
+      });
+      await app.init();
+      const warn = vi.spyOn(Logger.prototype, 'warn');
+
+      try {
+        expect(await firstValueFrom(orchestrator.transitAttempt(event, true))).toEqual(result);
+        expect(warn).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            eventId: event.eventId,
+            error: expect.objectContaining({ message: error.message }),
+          }),
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    test('reports an entity service that drops the history entry at commit', async () => {
+      const record = vi.fn<NonNullable<WorkflowHistory['record']>>().mockReturnValue(of(undefined));
+      const { app, event, orchestrator, store } = await createWorkflow({
+        history: { record, list: () => of({ entries: [] }) },
+      });
+      const claimTransition = store.claimTransition.bind(store);
+      vi.spyOn(store, 'claimTransition').mockImplementation((urn, eventId) =>
+        claimTransition(urn, eventId).pipe(
+          map((claim) =>
+            claim.kind === 'acquired'
+              ? {
+                  ...claim,
+                  commit: (state: State, completion: TransitionCompletion) => claim.commit(state, completion),
+                }
+              : claim,
+          ),
+        ),
+      );
+      await app.init();
+      const error = vi.spyOn(Logger.prototype, 'error');
+
+      try {
+        expect(await firstValueFrom(orchestrator.transit(event))).toEqual({ status: 'final', state: 'done' });
+        expect(record).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('history'), {
+          urn: event.urn,
+          eventId: event.eventId,
+        });
+      } finally {
+        error.mockRestore();
+      }
+    });
+
+    test('rejects an eventId already used for a different event on the entity', async () => {
+      let approvals = 0;
+      const { app, event, orchestrator } = await createWorkflow({
+        transitions: [advance('pending', 'review'), { from: ['review'], to: 'done', event: approveEventName }],
+        idles: ['review'],
+        history: { list: () => of({ entries: [] }) },
+        handleApprove: async () => {
+          approvals++;
+        },
+      });
+      await app.init();
+
+      expect(await firstValueFrom(orchestrator.transit(event))).toMatchObject({ status: 'idle', state: 'review' });
+      const reused = firstValueFrom(orchestrator.transit({ ...event, event: approveEventName }));
+      await expect(reused).rejects.toBeInstanceOf(BadRequestException);
+      await expect(reused).rejects.toThrow(eventName);
+      expect(approvals).toBe(0);
     });
   });
 

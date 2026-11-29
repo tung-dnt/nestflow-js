@@ -13,6 +13,7 @@ import {
   type TransitionCompletion,
   type TransitionReceipt,
 } from '@/core';
+import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
 import { UnretriableException } from '@/exception/unretriable.exception';
 import { WorkflowCancelledException } from '@/exception/workflow-cancelled.exception';
 import {
@@ -24,7 +25,7 @@ import {
   Optional,
   type OnModuleInit,
 } from '@nestjs/common';
-import { DiscoveryService, ModuleRef } from '@nestjs/core';
+import { DiscoveryService } from '@nestjs/core';
 import { createHash } from 'node:crypto';
 import { defer, firstValueFrom, share, tap, type Observable } from 'rxjs';
 import type { IWorkflowEvent } from '../types/workflow-event.interface';
@@ -36,6 +37,7 @@ import {
 } from '../types/workflow-telemetry.interface';
 import { WORKFLOW_HISTORY, type WorkflowHistory, type WorkflowHistoryEntry } from '../types/workflow-history.interface';
 import { StateRouterHelperFactory } from './router.factory';
+import type { RouterService } from './router.service';
 
 function transitionFailure(message: string, cause: unknown, storageError: unknown): AggregateError {
   const diagnostic = cause instanceof Error ? `${message}: ${cause.message}` : message;
@@ -65,7 +67,6 @@ export class OrchestratorService implements OnModuleInit {
   constructor(
     private readonly discoveryService: DiscoveryService,
     private readonly routerHelperFactory: StateRouterHelperFactory,
-    private readonly moduleRef: ModuleRef,
     @Optional() @Inject(WORKFLOW_TELEMETRY) private readonly telemetry?: WorkflowTelemetry,
     @Optional() @Inject(WORKFLOW_HISTORY) private readonly history?: WorkflowHistory,
   ) {}
@@ -100,10 +101,18 @@ export class OrchestratorService implements OnModuleInit {
       }
       if (!handlerStore?.length) continue;
 
-      const entityService = this.moduleRef.get<IWorkflowEntity>(workflowDefinition.entityService, { strict: true });
+      // Discovery spans every module, so the token is resolved in the workflow's own module.
+      const entityToken = workflowDefinition.entityService;
+      const entityService = provider.host?.getProviderByKey<IWorkflowEntity | undefined>(entityToken)?.instance;
+      if (!entityService) {
+        throw new Error(
+          `Entity service ${entityToken} is not provided in the module of workflow: ${workflowDefinition.name}`,
+        );
+      }
       if (typeof entityService.claimTransition !== 'function') {
         throw new Error(`Entity service for workflow ${workflowDefinition.name} must implement claimTransition`);
       }
+      const logger = new Logger(`Router::${workflowDefinition.name}`);
 
       for (const handler of handlerStore) {
         if (this.routes.has(handler.event)) {
@@ -127,6 +136,7 @@ export class OrchestratorService implements OnModuleInit {
           retryConfig,
           defaultHandler,
           entityService,
+          logger,
         });
       }
     }
@@ -211,8 +221,7 @@ export class OrchestratorService implements OnModuleInit {
     }
 
     if (!route) throw new BadRequestException(`No workflow found for event: ${event}`);
-    const { definition, instance, defaultHandler, entityService, handlerName, handler } = route;
-    const logger = new Logger(`Router::${definition.name}`);
+    const { definition, instance, defaultHandler, entityService, handlerName, handler, logger } = route;
     const router = this.routerHelperFactory.create(event, entityService, definition);
     logger.log(`Handling workflow event ${event}`, { urn, eventId, handler: handlerName });
 
@@ -227,6 +236,11 @@ export class OrchestratorService implements OnModuleInit {
     let receipt: TransitionReceipt<unknown>;
     if (claim.kind === 'completed') {
       receipt = claim.receipt;
+      if (receipt.history && receipt.history.event !== event) {
+        throw new BadRequestException(
+          `Event ID was already used for event: ${receipt.history.event} on this entity and cannot be reused for event: ${event}`,
+        );
+      }
       await this.recordHistory(receipt);
       if (context) {
         const outcome = receipt.completion.kind;
@@ -258,15 +272,19 @@ export class OrchestratorService implements OnModuleInit {
           const output: unknown = await handler.apply(instance, args);
           completion = { kind: 'applied', output };
         } catch (cause) {
-          if (cause instanceof UnretriableException) {
-            completion = { kind: 'unretriable' };
-          } else {
-            if (canRetry) {
-              failure = { cause };
-              return { status: 'retry' };
-            }
-            completion = { kind: 'exhausted' };
+          const outcome = cause instanceof UnretriableException ? 'unretriable' : canRetry ? 'retry' : 'exhausted';
+          logger.warn('Workflow handler failed', {
+            urn,
+            eventId,
+            attempt: params.attempt,
+            outcome,
+            error: errorSummary(cause),
+          });
+          if (outcome === 'retry') {
+            failure = { cause };
+            return { status: 'retry' };
           }
+          completion = { kind: outcome };
           handlerFailure = { cause };
         }
 
@@ -291,6 +309,12 @@ export class OrchestratorService implements OnModuleInit {
           if (context) this.sendTelemetry(() => this.telemetry?.log({ ...context, kind: 'commit_unconfirmed' }));
           if (!handlerFailure) throw error;
           throw transitionFailure('Could not record workflow handler failure', handlerFailure.cause, error);
+        }
+        if (history && !receipt.history) {
+          logger.error(
+            'Entity service did not store the workflow history entry; commit() must accept it as its third argument',
+            { urn, eventId },
+          );
         }
         if (context) {
           this.sendTelemetry(() =>
@@ -321,7 +345,7 @@ export class OrchestratorService implements OnModuleInit {
       }
     }
 
-    const result = await this.resolveReceipt({ event, eventId, urn }, route, receipt);
+    const result = await this.resolveReceipt({ event, eventId, urn }, route, receipt, router);
     return receipt.history ? { ...result, history: receipt.history } : result;
   }
 
@@ -335,16 +359,16 @@ export class OrchestratorService implements OnModuleInit {
     { event, eventId, urn }: Pick<IWorkflowEvent, 'event' | 'eventId' | 'urn'>,
     { definition, entityService }: IWorkflowDefaultRoute,
     receipt: TransitionReceipt<unknown>,
+    router: RouterService<unknown, string, string | number>,
   ): Promise<TransitResult> {
-    if (entityService.cancellation && (await firstValueFrom(entityService.cancellation.isRequested(urn)))) {
-      throw new WorkflowCancelledException();
-    }
-    const router = this.routerHelperFactory.create(event, entityService, definition);
     const { entity, completion } = receipt;
     const state = entityService.status(entity);
-    if (completion.kind === 'exhausted') throw new Error(`Workflow handler retry budget exhausted for event: ${event}`);
+    if (completion.kind === 'exhausted') throw new RetryExhaustedException(event);
     if (completion.kind === 'unretriable' || definition.states.finals.includes(state)) {
       return { status: 'final', state };
+    }
+    if (entityService.cancellation && (await firstValueFrom(entityService.cancellation.isRequested(urn)))) {
+      throw new WorkflowCancelledException();
     }
     if (router.isInIdleStatus(entity)) {
       return { status: 'idle', state, timeout: router.getIdleTimeout(state) ?? definition.defaultCallbackTimeout };

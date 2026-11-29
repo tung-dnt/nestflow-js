@@ -1,4 +1,5 @@
 import type { Duration, IBackoffRetryConfig, ITransitionEvent, IWorkflowEntity } from '@/core';
+import type { Logger } from '@nestjs/common';
 
 /**
  * Defines the structure of a workflow definition, which includes the following properties:
@@ -85,6 +86,7 @@ export interface IWorkflowDefaultRoute {
   defaultHandler?: TDefaultHandler<unknown>;
   entityService: IWorkflowEntity;
   retryConfig?: IBackoffRetryConfig;
+  logger: Logger;
 }
 
 /**
