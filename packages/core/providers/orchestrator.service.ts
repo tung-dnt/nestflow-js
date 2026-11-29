@@ -25,7 +25,7 @@ import {
   Optional,
   type OnModuleInit,
 } from '@nestjs/common';
-import { DiscoveryService } from '@nestjs/core';
+import { DiscoveryService, ModuleRef } from '@nestjs/core';
 import { createHash } from 'node:crypto';
 import type { IWorkflowEvent } from '../types/workflow-event.interface';
 import {
@@ -44,9 +44,12 @@ function transitionFailure(message: string, cause: unknown, storageError: unknow
 }
 
 function errorSummary(cause: unknown): NonNullable<WorkflowHistoryEntry['error']> {
-  return cause instanceof Error
-    ? { name: cause.name, message: cause.message }
-    : { name: 'Error', message: String(cause) };
+  if (cause instanceof Error) return { name: cause.name, message: cause.message };
+  try {
+    return { name: 'Error', message: String(cause) };
+  } catch {
+    return { name: 'Error', message: 'Unprintable thrown value' };
+  }
 }
 
 /**
@@ -100,9 +103,11 @@ export class OrchestratorService implements OnModuleInit {
       }
       if (!handlerStore?.length) continue;
 
-      // Discovery spans every module, so the token is resolved in the workflow's own module.
+      const workflowModule = provider.host;
       const entityToken = workflowDefinition.entityService;
-      const entityService = provider.host?.getProviderByKey<IWorkflowEntity | undefined>(entityToken)?.instance;
+      const entityService = workflowModule
+        ?.getProviderByKey<ModuleRef>(ModuleRef)
+        ?.instance.get<IWorkflowEntity>(entityToken, { strict: true });
       if (!entityService) {
         throw new Error(
           `Entity service ${entityToken} is not provided in the module of workflow: ${workflowDefinition.name}`,
@@ -112,6 +117,8 @@ export class OrchestratorService implements OnModuleInit {
         throw new Error(`Entity service for workflow ${workflowDefinition.name} must implement claimTransition`);
       }
       const logger = new Logger(`Router::${workflowDefinition.name}`);
+      const owner =
+        workflowModule?.getProviderByKey<OrchestratorService | undefined>(OrchestratorService)?.instance ?? this;
 
       for (const handler of handlerStore) {
         if (this.routes.has(handler.event)) {
@@ -136,6 +143,7 @@ export class OrchestratorService implements OnModuleInit {
           defaultHandler,
           entityService,
           logger,
+          owner,
         });
       }
     }
@@ -167,7 +175,11 @@ export class OrchestratorService implements OnModuleInit {
   /** Execute an attempt for an adapter. Only handler errors can request a retry. */
   transitAttempt(params: IWorkflowEvent, canRetry: false): Promise<TransitResult>;
   transitAttempt(params: IWorkflowEvent, canRetry: boolean): Promise<TransitResult | { status: 'retry' }>;
-  async transitAttempt(params: IWorkflowEvent, canRetry: boolean): Promise<TransitResult | { status: 'retry' }> {
+  transitAttempt(params: IWorkflowEvent, canRetry: boolean): Promise<TransitResult | { status: 'retry' }> {
+    return (this.routes.get(params.event)?.owner ?? this).traceAttempt(params, canRetry);
+  }
+
+  private async traceAttempt(params: IWorkflowEvent, canRetry: boolean): Promise<TransitResult | { status: 'retry' }> {
     const route = this.routes.get(params.event);
     const telemetry = this.telemetry;
     if (!telemetry) return this.executeAttempt(params, canRetry, route);

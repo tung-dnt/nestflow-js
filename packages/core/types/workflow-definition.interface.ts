@@ -1,4 +1,4 @@
-import type { Duration, IBackoffRetryConfig, ITransitionEvent, IWorkflowEntity } from '@/core';
+import type { Duration, IBackoffRetryConfig, ITransitionEvent, IWorkflowEntity, OrchestratorService } from '@/core';
 import type { Logger } from '@nestjs/common';
 
 /**
@@ -87,6 +87,8 @@ export interface IWorkflowDefaultRoute {
   entityService: IWorkflowEntity;
   retryConfig?: IBackoffRetryConfig;
   logger: Logger;
+  /** The orchestrator of the registration that provides the workflow; it holds that registration's payload validator, telemetry and history. */
+  owner: OrchestratorService;
 }
 
 /**
