@@ -8,7 +8,7 @@
 - Remove the stale `nestflow-js/event-bus` export and verify package imports from the packed archive.
 - Throw `RetryExhaustedException` when an event whose retry budget is spent is redelivered. Log each handler failure, and log an error when an entity service drops the history entry at commit.
 - Return the final state when cancellation is requested while the last handler runs. With a history provider, reject an `eventId` already used for a different event on the same entity.
-- Support several `WorkflowModule.register()` calls in one application by resolving each entity service in its workflow's own module.
+- Support several `WorkflowModule.register()` calls in one application by resolving each entity service in its workflow's own module. Each workflow runs with its own registration's payload validator, telemetry and history.
 
 ## v0.1.15
 
