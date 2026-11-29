@@ -8,7 +8,7 @@ import {
   type RabbitMQChannel,
 } from '@/adapter';
 import type { IWorkflowEvent, TransitResult } from '@/core';
-import { WorkflowCancelledException } from '@/exception';
+import { RetryExhaustedException, WorkflowCancelledException } from '@/exception';
 import { describe, expect, test, vi } from 'vite-plus/test';
 
 const event = {
@@ -151,6 +151,18 @@ describe('RabbitMQ transport', () => {
       [invalid, false],
       [valid, true],
     ]);
+    expect(channel.ack).not.toHaveBeenCalled();
+  });
+
+  test('dead-letters a delivery whose retry budget is spent', async () => {
+    const { channel } = rabbitChannel();
+    const message = { content };
+    channel.get.mockResolvedValueOnce(message);
+    const consume = vi.fn().mockRejectedValueOnce(new RetryExhaustedException('order.submit'));
+    const { consumeOne } = createRabbitMQAdapter({ channel, queue, consume });
+
+    await expect(consumeOne()).resolves.toBe(true);
+    expect(channel.reject.mock.calls).toEqual([[message, false]]);
     expect(channel.ack).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,4 @@
-import { firstValueFrom, type Observable, defer, of, map, throwError } from 'rxjs';
+import { firstValueFrom, type Observable, defer, ignoreElements, of, map, throwError } from 'rxjs';
 import { DurableLambdaEventHandler, type DurableWorkflowEvent } from '@/adapter';
 import {
   EventId,
@@ -587,6 +587,25 @@ describe('Workflow transition regressions', () => {
       } finally {
         error.mockRestore();
       }
+    });
+
+    test('requests a retry when the claim release completes without a value', async () => {
+      const { app, event, orchestrator, store } = await createWorkflow({
+        handle: async () => {
+          throw new Error('ECONNRESET');
+        },
+      });
+      const claimTransition = store.claimTransition.bind(store);
+      vi.spyOn(store, 'claimTransition').mockImplementation((urn, eventId) =>
+        claimTransition(urn, eventId).pipe(
+          map((claim) =>
+            claim.kind === 'acquired' ? { ...claim, release: () => claim.release().pipe(ignoreElements()) } : claim,
+          ),
+        ),
+      );
+      await app.init();
+
+      expect(await firstValueFrom(orchestrator.transitAttempt(event, true))).toEqual({ status: 'retry' });
     });
 
     test('rejects an eventId already used for a different event on the entity', async () => {
