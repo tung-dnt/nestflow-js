@@ -5,12 +5,13 @@ import { BadRequestException, Injectable, Module, Scope } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { afterEach, beforeEach, describe, expect, test } from 'vite-plus/test';
 import { createWorkflowEvent } from '../e2e/fixtures/test-helpers';
+import { defer, firstValueFrom, of, type Observable } from 'rxjs';
 
 type Entity = { id: string; state: 'pending' | 'done' | 'failed' };
 
 class Store extends InMemoryWorkflowEntity<Entity, 'state'> {
-  async create(): Promise<Entity> {
-    return this.save({ id: 'entity-a', state: 'pending' });
+  create(): Observable<Entity> {
+    return defer(() => of(this.save({ id: 'entity-a', state: 'pending' })));
   }
 }
 
@@ -70,9 +71,10 @@ describe('WorkflowModule', () => {
       await app.init();
       const orchestrator = app.get(OrchestratorService);
       for (const { event, store } of features) {
-        const { id } = await store.create();
-        expect(await orchestrator.transit(createWorkflowEvent(event, id))).toEqual({ status: 'final', state: 'done' });
-        expect((await store.load(id))?.state).toBe('done');
+        const { id } = await firstValueFrom(store.create());
+        const result = await firstValueFrom(orchestrator.transit(createWorkflowEvent(event, id)));
+        expect(result).toEqual({ status: 'final', state: 'done' });
+        expect((await firstValueFrom(store.load(id)))?.state).toBe('done');
       }
     } finally {
       await app.close();
@@ -94,17 +96,14 @@ describe('WorkflowModule', () => {
       try {
         await app.init();
         const orchestrator = app.get(OrchestratorService);
-        const order = await validated.store.create();
-        const invoice = await plain.store.create();
+        const order = await firstValueFrom(validated.store.create());
+        const invoice = await firstValueFrom(plain.store.create());
+        const send = (event: string, urn: string) =>
+          firstValueFrom(orchestrator.transit(createWorkflowEvent(event, urn, {})));
 
-        await expect(orchestrator.transit(createWorkflowEvent(validated.event, order.id, {}))).rejects.toBeInstanceOf(
-          BadRequestException,
-        );
-        expect((await validated.store.load(order.id))?.state).toBe('pending');
-        expect(await orchestrator.transit(createWorkflowEvent(plain.event, invoice.id, {}))).toEqual({
-          status: 'final',
-          state: 'done',
-        });
+        await expect(send(validated.event, order.id)).rejects.toBeInstanceOf(BadRequestException);
+        expect((await firstValueFrom(validated.store.load(order.id)))?.state).toBe('pending');
+        expect(await send(plain.event, invoice.id)).toEqual({ status: 'final', state: 'done' });
       } finally {
         await app.close();
       }
