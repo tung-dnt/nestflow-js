@@ -57,9 +57,10 @@ export class OrderWorkflow {
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `name` | `string` | Human-readable workflow name (used in logs) |
+| `name` | `string` | Human-readable workflow name (used in logs and to route events when several workflows share an event name) |
+| `version` | `number` | Definition version, default `1`. See [versioned definitions](#versioned-definitions) |
 | `states.finals` | `State[]` | Terminal states — reaching one ends the workflow |
-| `states.idles` | `IdleStateEntry<State>[]` | Idle states — workflow pauses for external input |
+| `states.idles` | `IdleStateEntry<State, Event>[]` | Idle states — workflow pauses for external input |
 | `states.failed` | `State` | Error fallback state |
 | `transitions` | `ITransitionEvent[]` | Allowed state transitions |
 | `conditions` | `Function[]` | Optional pure guards that apply to every transition |
@@ -73,9 +74,25 @@ Idle states can be bare values or objects with custom timeouts:
 ```typescript
 idles: [
   OrderStatus.Pending,                                    // uses defaultCallbackTimeout
-  { state: OrderStatus.AwaitingApproval, timeout: { hours: 48 } },  // custom 48h timeout
+  { state: OrderStatus.AwaitingApproval, timeout: { hours: 48 }, onTimeout: 'order.expire' },  // 48h, then order.expire
 ],
 ```
+
+`onTimeout` turns the wait into a transition. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
+
+### Versioned definitions
+
+Register several classes with the same `name` and different `version` values to change a workflow without breaking entities that are in flight. Each class keeps its own transitions and handlers. All versions must use the same entity service.
+
+```typescript
+@Workflow({ name: 'OrderWorkflow', version: 1, /* ... */ entityService: 'entity.order' })
+export class OrderWorkflowV1 {}
+
+@Workflow({ name: 'OrderWorkflow', version: 2, /* ... */ entityService: 'entity.order' })
+export class OrderWorkflowV2 {}
+```
+
+The orchestrator asks the entity service for `version(entity)` and runs the class with that version. The default is `1`. Stamp the current version in `create()`, so new entities start on the newest class and old ones finish on theirs. An event that reaches an entity whose version has no handler for it fails with `UnknownWorkflowEventException`.
 
 ## Module Registration
 
@@ -116,7 +133,7 @@ WorkflowModule.register({
 2. Keep guards pure. Use [`@EventId()`](/docs/api-reference/decorators#eventid) with the entity ID to deduplicate side effects when a handler runs again.
 3. Return serializable handler output that is safe to persist in a transition receipt.
 4. Validate payloads with `@Payload(schema)` and the `payloadValidator` option.
-5. Give each event name one handler across all workflows. Duplicate handlers fail at startup.
+5. Give each event name one handler per workflow and version. Duplicate handlers fail at startup. Set `workflow` on events whose names several workflows share.
 
 ## Related
 

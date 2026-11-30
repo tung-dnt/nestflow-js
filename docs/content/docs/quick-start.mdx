@@ -149,9 +149,9 @@ try {
 }
 ```
 
-Compile and run `submit-order.ts` with your NestJS project. The runner follows `order.complete` and prints `{ status: 'final', state: 'completed' }`.
+Compile and run `submit-order.ts` with your NestJS project. The runner follows `order.complete` and prints `{ status: 'final', state: 'completed', output: { orderId: '…' } }`. `output` is the value the last handler returned.
 
-If another transition holds the entity claim, the call raises `ConflictException` (HTTP 409). Requeue the same event with backoff instead of assigning a new ID. `transit()` itself does not retry.
+If another transition holds the entity claim, the call raises `EntityBusyException` (HTTP 409). Requeue the same event with backoff instead of assigning a new ID. `transit()` itself does not retry.
 
 ## Next Steps
 

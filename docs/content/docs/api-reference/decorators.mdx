@@ -17,10 +17,11 @@ Marks a class as a workflow definition.
 ### Parameters
 
 - `definition`: Workflow definition object containing:
-  - `name`: Unique name for the workflow
+  - `name`: Name of the workflow. Classes with the same `name` and different `version` values form one workflow.
+  - `version?`: Definition version, default `1`. See [versioned definitions](/docs/concepts/workflow-definition#versioned-definitions).
   - `states`: State configuration
     - `finals`: Array of final states
-    - `idles`: Array of idle states
+    - `idles`: Array of idle states. An entry can set `timeout` and `onTimeout`. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
     - `failed`: Failed state
   - `transitions`: Array of transition definitions
   - `entityService`: Injection token for entity service
@@ -59,12 +60,13 @@ Defines an event handler for a specific event.
 ### Signature
 
 ```typescript
-@OnEvent(event: string)
+@OnEvent(event: string, options?: { timeout?: Duration })
 ```
 
 ### Parameters
 
 - `event`: The event name that triggers this handler
+- `options.timeout?`: A [`Duration`](/docs/api-reference/interfaces#duration). When the handler runs past it, the handler's `@Execution()` signal aborts and the attempt fails with `HandlerTimeoutException`. JavaScript cannot stop a running handler, so the handler must watch the signal.
 
 ### Example
 
@@ -151,9 +153,28 @@ Injects `IWorkflowEvent.eventId` as a `string`. The ID stays the same across ret
 @EventId()
 ```
 
+## @Execution
+
+Injects the attempt's `WorkflowExecution`: an `AbortSignal` named `signal`, and `heartbeat()`. `heartbeat()` renews the claim's lease and checks whether cancellation was requested. The signal aborts when the handler passes its `@OnEvent` timeout, or when a `heartbeat()` finds that the lease is lost or that cancellation was requested. A later `heartbeat()` throws the abort reason. It throws `LeaseRenewalUnsupportedException` if the entity service's claim has no `renew()`.
+
+```typescript
+import { Entity, Execution, OnEvent, type WorkflowExecution } from 'nestflow-js/core';
+
+@OnEvent('report.build', { timeout: { minutes: 10 } })
+async build(@Entity() report: Report, @Execution() { signal, heartbeat }: WorkflowExecution) {
+  for (const chunk of report.chunks) {
+    signal.throwIfAborted();
+    await render(chunk, { signal });
+    await heartbeat();
+  }
+}
+```
+
+See [long-running handlers](/docs/concepts/events-and-handlers#long-running-handlers).
+
 ## @WithRetry
 
-Attaches handler retry configuration for adapters. The Durable Lambda adapter reads it. Subscribing to `OrchestratorService.transit()` directly runs one attempt regardless of this configuration.
+Attaches handler retry configuration for adapters. The Durable Lambda, message-broker, and in-process adapters read it. Subscribing to `OrchestratorService.transit()` directly runs one attempt regardless of this configuration.
 
 ```typescript
 import { WithRetry, RetryStrategy } from 'nestflow-js/core';

@@ -12,12 +12,18 @@ Persistence methods return cold Observables. Each subscription performs one oper
 
 - If there is a receipt for the event, return it with `kind: 'completed'`. The orchestrator uses the saved snapshot and does not run the handler again.
 - If the entity does not exist, return `kind: 'missing'`.
-- If another owner holds a live claim, return `kind: 'busy'`. The orchestrator raises `ConflictException` (HTTP 409).
-- Otherwise, acquire a lease and return `kind: 'acquired'` with the entity snapshot, `commit()`, and `release()`.
+- If another owner holds a live claim, return `kind: 'busy'`. The orchestrator raises `EntityBusyException` (HTTP 409). A broker adapter defers the event and delivers it again later.
+- Otherwise, acquire a lease and return `kind: 'acquired'` with the entity snapshot, `commit()`, and `release()`. Add `renew()` if handlers can run longer than the lease.
 
 `commit(state, completion, history?)` must verify the owner's token, persist the updated entity and receipt, and clear the claim in one atomic operation. After takeover, the earlier owner cannot commit. `release()` must only clear the caller's own claim. Store `history` in the receipt when it is passed.
 
-The receipt must hold the entity snapshot as it was at commit, not a pointer to the latest entity state. Retain receipts for as long as events can be redelivered. Persist only serializable entity snapshots and handler output that are safe to store.
+`renew()` extends the lease and fails when another worker took over. A handler reaches it through `heartbeat()` from [`@Execution()`](/docs/concepts/events-and-handlers#long-running-handlers). A claim without `renew()` still works, but `heartbeat()` throws `LeaseRenewalUnsupportedException`.
+
+The receipt must hold the entity snapshot as it was at commit, not a pointer to the latest entity state. Persist only serializable entity snapshots and handler output that are safe to store. To keep plaintext out of the store, register a [payload codec](/docs/api-reference/workflow-module#payload-codec).
+
+Retain receipts for as long as events can be redelivered or replayed. A redelivery older than the retention window repeats the transition check instead of replaying its receipt. Expire old receipts with a store feature such as a DynamoDB TTL attribute. `InMemoryWorkflowEntity` has `pruneReceipts(committedBeforeMs)`, which deletes receipts committed before that time and returns how many it removed.
+
+If entities can outlive a workflow change, stamp each entity with its definition version in `create()` and return it from the optional `version(entity)`. The default is `1`. See [versioned definitions](/docs/concepts/workflow-definition#versioned-definitions).
 
 Coordinate any other writers of workflow state with the same claim. A separate `load()` followed by an unconditional `update()` cannot protect against concurrent writes.
 

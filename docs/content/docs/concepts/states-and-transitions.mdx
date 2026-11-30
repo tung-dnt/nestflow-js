@@ -19,7 +19,7 @@ states: {
 | Category | Meaning | What happens |
 |----------|---------|-------------|
 | **finals** | Terminal states — workflow is done | Orchestrator returns `{ status: 'final' }` |
-| **idles** | Pause states — waiting for external input | Orchestrator returns `{ status: 'idle' }`, adapter waits for callback |
+| **idles** | Pause states — waiting for external input | Orchestrator returns `{ status: 'idle' }`, adapter waits for callback. An idle state can declare a timeout event. |
 | **failed** | Failure state | The orchestrator commits this state when a handler throws `UnretriableException` or its last attempt fails. |
 
 ```mermaid
@@ -118,6 +118,36 @@ Workflow-level conditions apply to every transition in the workflow:
   ],
 })
 ```
+
+## Idle timeouts
+
+An idle state can turn an expired wait into a transition. Set `onTimeout` to the event the workflow receives when the wait ends without another event:
+
+```typescript
+states: {
+  idles: [{ state: OrderStatus.AwaitingApproval, timeout: { hours: 48 }, onTimeout: 'order.expire' }],
+  // ...
+},
+transitions: [
+  { event: 'order.expire', from: [OrderStatus.AwaitingApproval], to: OrderStatus.Expired },
+],
+```
+
+Define a handler for `order.expire` like any other. The application fails at startup if no transition accepts the event from that state, or if neither the state nor `defaultCallbackTimeout` sets a timeout.
+
+The idle result then carries `timeout` and a `timeoutEvent`. The event has a derived `eventId`, so a replay produces the same event, and `timeoutOf` names the idle state it expires. Each adapter delivers it differently:
+
+| Adapter                                           | Delivery                                                                                              |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Durable Lambda                                    | Delivers `timeoutEvent` when the callback times out.                                                  |
+| RabbitMQ, Azure Service Bus, Google Cloud Pub/Sub | Schedule it with `publishDelayed` after the timeout. They drop it once the entity has left the state. |
+| `runInProcess`                                    | Returns the `idle` result. Your code schedules the event.                                             |
+
+These limits apply:
+
+- An entity that left the idle state ignores the event. An entity that re-entered the same state before the old deadline can have the new visit expire early. Give each visit its own state when that matters.
+- The Durable Lambda adapter detects a timeout from the SDK's error. With SDK 1.x it matches the message `Callback timed out`.
+- A `no_transition` wait has a `timeout` but no timeout event.
 
 ## Auto-Continuation
 

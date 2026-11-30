@@ -12,7 +12,9 @@ Define business state and transitions. Keep your entities in a storage backend t
 - 🔄 **Durable Execution**: Checkpoint and replay workflows across Lambda invocations using AWS Durable Functions
 - 📦 **Tree-Shakable**: Subpath exports ensure minimal bundle sizes
 - 🛡️ **Type-Safe**: Full TypeScript support with comprehensive type definitions
-- **Handler retries**: Configure retry attempts and backoff with `@WithRetry`.
+- **Handler retries**: Configure retry attempts and backoff with `@WithRetry`. Broker adapters carry retries and deferrals as delayed messages, so backoff never holds a message lock.
+- **Timeouts and long handlers**: Turn an idle wait into a transition with `onTimeout`. Bound a handler with `@OnEvent(event, { timeout })` and renew its lease with `heartbeat()` from `@Execution()`.
+- **Versioned workflows**: Run several definition versions of one workflow side by side, and route events to workflows that share an event name.
 - 🎨 **Decorator-Based API**: Clean, declarative workflow definitions
 
 ## Installation
@@ -120,11 +122,20 @@ This is a breaking change. Upgrade event producers and entity services together.
 
 1. Implement `claimTransition(urn, eventId)`. Commit the entity state and receipt atomically, under the current lease token. Do not implement claims by calling `load()` and `update()` separately.
 2. Supply a non-empty `eventId` for every `IWorkflowEvent` and initial `DurableWorkflowEvent`. Keep it unchanged across retries and redeliveries. Never use the same ID for different events on the same entity. Durable callback bodies still contain `{ event, payload }`. The adapter derives their IDs.
-3. Requeue a busy event with the same ID after backoff. The orchestrator raises `ConflictException` (HTTP 409). The Durable Lambda adapter does not treat a conflict, validation error, guard error, storage error, or post-commit error as a handler retry.
+3. Requeue a busy event with the same ID after backoff. The orchestrator raises `EntityBusyException` (HTTP 409). The broker adapters do this for you. The Durable Lambda adapter does not treat a conflict, validation error, guard error, storage error, or post-commit error as a handler retry.
 4. Keep guards pure. Persist only serializable entity snapshots and handler output that are safe to store. Use `@EventId()` with the entity ID to deduplicate downstream side effects. A crash before commit can rerun the handler after the lease expires. Receipts deduplicate committed transitions and do not guarantee exactly-once side effects.
-5. Await `firstValueFrom(orchestrator.transit(event))` for a single attempt. A retry-aware custom adapter subscribes to `transitAttempt(event, canRetry)` and schedules another attempt only if it emits `{ status: 'retry' }`.
+5. Await `firstValueFrom(orchestrator.transit(event))` for a single attempt. A retry-aware custom adapter subscribes to `transitAttempt(event)` and schedules another attempt after `delayMs` only if it emits `{ status: 'retry', delayMs }`.
 
 Before you deploy the Durable Lambda replay changes, drain executions started on the old adapter or use versioning to keep them on that adapter until they finish. Do not replay their checkpoints with the new adapter.
+
+## Migrating to 0.2.0
+
+1. Call `transitAttempt(event)` with one argument. It reads the handler's `@WithRetry` budget and emits `{ status: 'retry', delayMs }` itself. The second argument and the orchestrator's retry-config getter are removed.
+2. Pass a `publishDelayed(event, delayMs)` function to `createRabbitMQAdapter`, `createAzureServiceBusAdapter`, and `createGcpPubSubAdapter`. Pass `deadLetter(message, error)` to the Azure adapter. Call `deliverWorkflowMessage(consume, publish, publishDelayed, raw)` in custom brokers.
+3. Expect `processWorkflowMessage` to return `{ status: 'retry', nextEvent, delayMs }` for handler retries and for busy, missing, or out-of-order events. Publish `nextEvent` after `delayMs`.
+4. Catch the new exception classes instead of `ConflictException` and `BadRequestException` where you distinguish a busy claim, a missing entity, or an unmatched transition. They extend those classes, so existing HTTP status mappings still hold.
+5. Give each queue and subscription a dead-letter target. Malformed messages, `UnknownWorkflowEventException`, `RetryExhaustedException`, and `RedeliveryExhaustedException` go there without redelivery.
+6. Handle `rolled_over` in code that reads `DurableWorkflowResult.status` if you enable `rollover`.
 
 ## Documentation
 
@@ -169,16 +180,18 @@ This ensures minimal bundle sizes and faster cold starts in serverless environme
 
 ```typescript
 type TransitResult =
-  | { status: 'final'; state: string | number }
-  | { status: 'idle'; state: string | number; timeout?: Duration }
+  | { status: 'final'; state: string | number; output?: unknown }
+  | { status: 'idle'; state: string | number; timeout?: Duration; output?: unknown; timeoutEvent?: IWorkflowEvent }
   | { status: 'continued'; nextEvent: IWorkflowEvent }
-  | { status: 'no_transition'; state: string | number; timeout?: Duration };
+  | { status: 'no_transition'; state: string | number; timeout?: Duration; output?: unknown };
 ```
 
 - **`final`** -- the workflow has reached a terminal state.
-- **`idle`** -- the workflow is waiting for an external event.
+- **`idle`** -- the workflow is waiting for an external event. When the idle state declares `onTimeout`, `timeoutEvent` is the event to deliver if `timeout` passes first.
 - **`continued`** -- the workflow auto-transitioned and provides the next event to process.
 - `no_transition` means there is no unambiguous automatic continuation.
+
+`output` is the committed handler's return value. A receipt replay returns the same value.
 
 ## Custom Adapters
 
@@ -238,10 +251,10 @@ In production, use the ID of the logical command or delivery instead of a consta
 The built-in `DurableLambdaEventHandler` runs the workflow across Lambda invocations with [AWS Lambda Durable Functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html).
 
 - Completed Durable steps return their checkpointed results on replay.
-- Idle states wait for an external event through `waitForCallback()`.
-- A final result ends the execution.
+- Idle states wait for an external event through `waitForCallback()`. With `onTimeout`, a timed-out wait delivers the timeout event instead of failing.
+- A final result ends the execution. With `rollover`, a long-lived entity moves to a fresh execution after `maxIterations` loop iterations.
 
-Send `{ urn, initialEvent, eventId, payload? }` to start an execution. The adapter does not use SDK automatic retries for transit steps. It schedules another attempt only when the orchestrator returns `{ status: 'retry' }`.
+Send `{ urn, initialEvent, eventId, payload?, workflow? }` to start an execution. Set `workflow` only when several workflows handle `initialEvent`. Pass `onCallback` to store each callback ID. The adapter does not use SDK automatic retries for transit steps. It schedules another attempt only when the orchestrator returns `{ status: 'retry', delayMs }`.
 
 Install the AWS Durable Execution SDK before building the handler:
 

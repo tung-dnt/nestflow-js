@@ -13,19 +13,30 @@ description: Execution, transport, and recovery contracts for Node services, mes
 ```typescript
 import type { Duration, IWorkflowEvent } from 'nestflow-js/core';
 
-type TransitResult =
-  | { status: 'final'; state: string | number }
-  | { status: 'idle'; state: string | number; timeout?: Duration }
+type TransitResult = (
+  | { status: 'final'; state: string | number; output?: unknown }
+  | {
+      status: 'idle';
+      state: string | number;
+      timeout?: Duration;
+      output?: unknown;
+      timeoutEvent?: IWorkflowEvent;
+    }
   | { status: 'continued'; nextEvent: IWorkflowEvent }
-  | { status: 'no_transition'; state: string | number; timeout?: Duration };
+  | { status: 'no_transition'; state: string | number; timeout?: Duration; output?: unknown }
+) & { history?: WorkflowHistoryEntry };
 ```
 
 | Status | Meaning | What to do |
 |--------|---------|-----------|
 | `final` | The entity reached a terminal state, or the handler threw `UnretriableException` and committed the failure state. | End the workflow. |
-| `idle` | Entity is in an idle state, waiting for external input. | Wait for a callback or poll a queue. Optional `timeout` hints how long. |
+| `idle` | Entity is in an idle state, waiting for external input. | Wait for a callback or poll a queue. `timeout` is how long to wait. If the state declares `onTimeout`, deliver `timeoutEvent` when the wait ends without another event. |
 | `continued` | The orchestrator found an automatic continuation. | Pass `nextEvent` through unchanged, including its `eventId`. |
 | `no_transition` | No unambiguous auto-transition from the current state. | Wait for an explicit event from an external system. |
+
+`output` is the value the committed handler returned. It is absent when the handler returned nothing, and a replay from a receipt returns the same value. A guard that blocks an idle state's transition returns `idle` without `output`.
+
+`timeoutEvent` has a derived `eventId`, so a replay produces the same event. Its `timeoutOf` field names the idle state it expires. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
 
 Use the [`IWorkflowEvent`](/docs/api-reference/interfaces#iworkflowevent) envelope for each new event. Supply the same event ID on retries and redelivery.
 
@@ -33,16 +44,34 @@ Use the [`IWorkflowEvent`](/docs/api-reference/interfaces#iworkflowevent) envelo
 
 Import these functions from `nestflow-js/adapter`. They return cold, single-result Observables and use the same registered Nest `OrchestratorService` as the Lambda adapter.
 
-- `runInProcess(orchestrator, event)` follows automatic continuations. It returns when the result is `final`, `idle`, or `no_transition`. To resume a paused workflow, submit a new event for the same entity.
-- `processWorkflowMessage(orchestrator, raw)` validates the decoded workflow envelope and executes one logical transition, including configured handler retries. It returns the result without publishing or acknowledging a message.
+- `runInProcess(orchestrator, event)` follows automatic continuations. It returns when the result is `final`, `idle`, or `no_transition`. It waits in memory for each handler retry delay. To resume a paused workflow, submit a new event for the same entity.
+- `processWorkflowMessage(orchestrator, raw)` validates the decoded workflow envelope and executes one attempt. It returns the result without publishing or acknowledging a message.
 
-Each broker factory accepts an async `consume` callback that resolves the transition result. Pass `raw => firstValueFrom(processWorkflowMessage(orchestrator, raw))`. The factory publishes a `continued` result's `nextEvent` before it acknowledges the inbound message, and drops a message whose entity is cancelled. A crash between commit and acknowledgement redelivers the message, which replays the receipt and republishes the same continuation event ID. For a custom broker, call `deliverWorkflowMessage(consume, publish, raw)` and acknowledge only after it resolves. The factory does not open connections or start a polling process.
+`processWorkflowMessage` honours the message's `attempt`. It returns `{ status: 'retry', nextEvent, delayMs }` instead of a `TransitResult` in two cases:
 
-| Factory and options | Inbound delivery | Outbound delivery |
-| --- | --- | --- |
-| `createRabbitMQAdapter({ channel, queue, consume })` | `consumeOne()` reads at most one message from the queue. It returns `false` when the queue is empty. | `publish(event)` uses an application-owned confirm channel and rejects an unroutable mandatory publish. |
-| `createAzureServiceBusAdapter({ sender, connection, queueName, consume })` | Register `trigger` with `app.serviceBusQueue(name, trigger)`. `connection` is the **setting name**, not its secret value. | `publish(event)` awaits `sender.sendMessages`. |
-| `createGcpPubSubAdapter({ topic, subscription, consume })` | Pass an authenticated, decoded push envelope to `consumePush`. Send its returned HTTP status. Return a non-success response for thrown errors. | `publish(event)` awaits the topic's `publishMessage`. |
+- A handler error with `@WithRetry` budget left. `nextEvent` has the same `eventId` and `attempt + 1`, so backoff never holds the broker's message lock.
+- A deferred event. A busy entity (`EntityBusyException`), a missing entity (`EntityNotFoundException`), or an unmatched transition (`NoMatchingTransitionException`) returns the same event with its `redelivery` counter incremented. The delay starts at 1 second and doubles to a 60-second cap. After 8 deferrals the call fails with `RedeliveryExhaustedException`.
+
+Each broker factory accepts an async `consume` callback that resolves the transition result. Pass `raw => firstValueFrom(processWorkflowMessage(orchestrator, raw))`. Each factory also requires `publishDelayed(event, delayMs)`, which you own because brokers schedule delayed delivery differently. The factory handles the result like this before it acknowledges the inbound message:
+
+| Result                                         | The factory                                                                              |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `continued`                                    | Publishes `nextEvent`.                                                                   |
+| `retry`                                        | Calls `publishDelayed(nextEvent, delayMs)`.                                              |
+| `idle` with `timeoutEvent` and `timeout`       | Calls `publishDelayed(timeoutEvent, timeout)`, with `timeout` converted to milliseconds. |
+| Cancelled entity, or a `StaleTimeoutException` | Drops the message.                                                                       |
+
+A crash between commit and acknowledgement redelivers the message. The redelivery replays the receipt and republishes the same continuation or timeout event ID. A crash after a retry's `publishDelayed` repeats at most one attempt. For a custom broker, call `deliverWorkflowMessage(consume, publish, publishDelayed, raw)` and acknowledge only after it resolves. The factory does not open connections or start a polling process.
+
+| Factory and options                                                                                    | Inbound delivery                                                                                                                               | Outbound delivery                                                                                       |
+| ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `createRabbitMQAdapter({ channel, queue, consume, publishDelayed })`                                   | `consumeOne()` reads at most one message from the queue. It returns `false` when the queue is empty.                                           | `publish(event)` uses an application-owned confirm channel and rejects an unroutable mandatory publish. |
+| `createAzureServiceBusAdapter({ sender, connection, queueName, consume, publishDelayed, deadLetter })` | Register `trigger` with `app.serviceBusQueue(name, trigger)`. `connection` is the **setting name**, not its secret value.                      | `publish(event)` awaits `sender.sendMessages`.                                                          |
+| `createGcpPubSubAdapter({ topic, subscription, consume, publishDelayed })`                             | Pass an authenticated, decoded push envelope to `consumePush`. Send its returned HTTP status. Return a non-success response for thrown errors. | `publish(event)` awaits the topic's `publishMessage`.                                                   |
+
+Do not resolve `publishDelayed` until the broker has durably accepted the delayed event. The [broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow) shows a RabbitMQ TTL wait queue, `ServiceBusSender.scheduleMessages` for Azure, and an in-request wait for Google Cloud. A RabbitMQ per-message TTL expires only at the head of its queue, so a long delay holds back shorter ones behind it. The Google Cloud example holds the push request open for the delay. Set the subscription's acknowledgement deadline above the longest delay, or schedule with Cloud Tasks instead.
+
+The Azure adapter's `deadLetter(message, error)` stores a message that redelivery cannot fix, for example in an application-owned queue. The host then completes the original message.
 
 The [deployment guide](/docs/deployment-architecture) covers message settlement, retry clocks, and storage requirements.
 
@@ -60,13 +89,22 @@ The [deployment guide](/docs/deployment-architecture) covers message settlement,
 
 `ctx` is the adapter's `TContext`. `iteration` starts at zero and advances after each loop result, not after each handler retry. Each hook that takes `result` receives the corresponding `TransitResult` variant.
 
+A subclass can also override `handOff(previous, next, iteration, ctx)`. The loop calls it with the next event before that event runs. Return a `TResult` to end this run and leave `next` to another execution. The default returns `undefined` and keeps looping. The Durable Lambda adapter uses it to [roll over](/docs/plugins/durable-lambda#roll-over-a-long-lived-entity) long-lived entities.
+
 ## Retries and delivery errors
 
-An adapter can await `firstValueFrom(transitAttempt(event, canRetry))` to support `@WithRetry`. Pass `true` only when another attempt remains. Retry only on `{ status: 'retry' }`. Keep the same `eventId` and increment `attempt`. Validation, guard, storage, and post-commit errors propagate instead of requesting a retry.
+An adapter can await `firstValueFrom(transitAttempt(event))` to support `@WithRetry`. Retry only on `{ status: 'retry', delayMs }`. Wait `delayMs`, keep the same `eventId`, and increment `attempt`. Validation, guard, storage, and post-commit errors propagate instead of requesting a retry.
 
-The orchestrator raises `ConflictException` (HTTP 409) when the entity has a live claim and the event has no receipt. A delivery system can requeue the original event with backoff. A custom HTTP adapter must validate its input before passing it to the orchestrator. A queue adapter must preserve the producer's logical event ID across redeliveries.
+The orchestrator raises `EntityBusyException` (HTTP 409) when the entity has a live claim and the event has no receipt. A delivery system can requeue the original event with backoff, as the broker adapters do. A custom HTTP adapter must validate its input before passing it to the orchestrator. A queue adapter must preserve the producer's logical event ID across redeliveries.
 
-The RabbitMQ adapter rejects malformed messages, `UnknownWorkflowEventException` (HTTP 400, no workflow handles the event name), and `RetryExhaustedException` without requeue, because redelivery cannot change the outcome. The GCP Pub/Sub adapter answers the first two with 400. Both redeliver every other workflow error, including `BadRequestException` for a missing entity or an unmatched transition, because an out-of-order event can succeed on a later delivery. Give every queue or subscription a delivery limit and a dead-letter target so a message that keeps failing stops being redelivered.
+The broker adapters send these errors to the dead-letter target and do not redeliver them, because redelivery to the same deployment cannot change the outcome:
+
+- A malformed message or invalid JSON.
+- `UnknownWorkflowEventException`: no workflow handles the event name, several do and the event has no `workflow`, or the entity's version has no handler.
+- `RetryExhaustedException`: the handler's budget is spent.
+- `RedeliveryExhaustedException`: the event was deferred 8 times.
+
+RabbitMQ rejects the message without requeue. Azure calls `deadLetter(message, error)`. Google Cloud answers 400. Any other error leaves the message to the broker's redelivery. Give every queue or subscription a delivery limit and a dead-letter target so a message that keeps failing stops being redelivered.
 
 ## DurableWorkflowEvent
 
@@ -75,11 +113,20 @@ interface DurableWorkflowEvent {
 	urn: string | number;
 	initialEvent: string;
 	eventId: string;
+	workflow?: string;
 	payload?: unknown;
+}
+
+interface DurableWorkflowResult {
+	urn: string | number;
+	status: string;
+	state: string | number;
 }
 ```
 
-The producer supplies a non-blank `eventId` for the initial event and reuses it on redelivery. Callback bodies still contain `event` and an optional `payload`. The adapter derives stable IDs for callbacks. The orchestrator derives stable IDs for automatic continuations.
+The producer supplies a non-blank `eventId` for the initial event and reuses it on redelivery. Set `workflow` only when several workflows handle `initialEvent`. Callback bodies still contain `event` and an optional `payload`. The adapter derives stable IDs for callbacks and carries `workflow` into them. The orchestrator derives stable IDs for automatic continuations and timeout events.
+
+The result `status` is `completed` for a final state and `rolled_over` when the execution handed the entity to a new one. See [roll over a long-lived entity](/docs/plugins/durable-lambda#roll-over-a-long-lived-entity).
 
 The adapter does not use SDK automatic retries for transit steps. It schedules the next attempt only when `transitAttempt()` emits `{ status: 'retry' }`.
 

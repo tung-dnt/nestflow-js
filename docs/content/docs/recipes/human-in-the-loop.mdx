@@ -101,6 +101,8 @@ Send `approved: false` to reject the order. Send only the `event` name and optio
 
 Set a per-state timeout or a workflow default if the review should expire in less than 24 hours. See [callback timeout configuration](/docs/plugins/durable-lambda#timeout-configuration).
 
+To move the order to a state such as `EXPIRED` when nobody decides in time, declare `onTimeout` on the idle state and add a transition for that event. The adapter then delivers the timeout event instead of failing the execution. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
+
 ## Test the callback flow
 
 Wait for callback registration in your test before submitting the result. See the [Durable Lambda order tests](https://github.com/tung-dnt/nestflow-js/blob/main/test/e2e/durable/durable-order.spec.ts) for a test with the AWS local runner.

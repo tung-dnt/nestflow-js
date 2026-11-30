@@ -5,7 +5,7 @@ description: Configure adapter retries and distinguish handler failures from err
 
 ## Configure handler retries
 
-Use `@WithRetry` to set the attempt budget and backoff for a handler. The [Durable Lambda adapter](/docs/plugins/durable-lambda#retry-integration) and [retry-aware custom adapters](/docs/recipes/custom-adapter#retry-only-classified-handler-failures) use that configuration. `orchestrator.transit()` runs one attempt per subscription, even with `@WithRetry`.
+Use `@WithRetry` to set the attempt budget and backoff for a handler. The [Durable Lambda adapter](/docs/plugins/durable-lambda#retry-integration), the [broker adapters](/docs/api-reference/adapters#node-and-message-workers), and [retry-aware custom adapters](/docs/recipes/custom-adapter#retry-only-classified-handler-failures) use that configuration. `orchestrator.transit()` runs one attempt per subscription, even with `@WithRetry`.
 
 See [payment processing with retry](/docs/examples/payment-with-retry) for handler examples.
 
@@ -42,15 +42,19 @@ The adapter varies the exponential delay to spread out retries.
 
 ## Classify failures
 
-An adapter starts another attempt only when `transitAttempt()` emits `{ status: 'retry' }`. It keeps the same `eventId` and increments `attempt`.
+An adapter starts another attempt only when `transitAttempt()` emits `{ status: 'retry', delayMs }`. It waits `delayMs`, keeps the same `eventId`, and increments `attempt`.
 
 | Outcome | What happens |
 |---------|--------------|
 | Handler throws `UnretriableException` | The orchestrator commits the configured failed state and returns `{ status: 'final', state: failedState }`. The adapter does not retry. |
-| Handler throws another error and attempts remain | The orchestrator releases the claim without advancing the state or writing a completion receipt. It returns `{ status: 'retry' }`. |
+| Handler throws another error and attempts remain | The orchestrator releases the claim without advancing the state or writing a completion receipt. It returns `{ status: 'retry', delayMs }`. |
 | Handler throws another error on the last attempt | The orchestrator commits the configured failed state and an exhaustion receipt, then propagates the handler error. A later delivery of the same event reports exhaustion without rerunning the handler. |
+| Handler runs past its `@OnEvent` timeout | The attempt fails with `HandlerTimeoutException` and follows the two rows above. |
 | Validation, a guard, storage, or post-commit processing throws | The error propagates without an adapter retry. If the failure occurs after commit, the committed transition stays in place. |
-| Another transition holds the entity's claim | The orchestrator raises `ConflictException`. NestJS maps it to HTTP `409 Conflict`. |
+| Another transition holds the entity's claim | The orchestrator raises `EntityBusyException`. NestJS maps it to HTTP `409 Conflict`. A broker adapter defers the event with backoff instead of failing it. |
+| The entity does not exist yet, or no transition accepts the event | The orchestrator raises `EntityNotFoundException` or `NoMatchingTransitionException` (HTTP 400). A broker adapter defers the event, because an out-of-order event can succeed later. |
+| A broker adapter deferred the event 8 times | `RedeliveryExhaustedException`. The adapter sends the message to the dead-letter target. |
+| No workflow handles the event, or several do and the event names none | `UnknownWorkflowEventException` (HTTP 400). The adapter sends the message to the dead-letter target. |
 
 Throw `UnretriableException` in the handler for a known permanent failure, such as a payment provider declining the payment. See the [payment example](/docs/examples/payment-with-retry) for the difference between a decline and an error eligible for a retry.
 

@@ -85,7 +85,7 @@ function initiatePayment(orchestrator: OrchestratorService, paymentId: string, e
 }
 ```
 
-A direct call performs one attempt. To use the retry budget above, submit the event through [Durable Lambda](/docs/plugins/durable-lambda) or a [retry-aware custom adapter](/docs/recipes/custom-adapter#retry-only-classified-handler-failures).
+A direct call performs one attempt. To use the retry budget above, submit the event through [Durable Lambda](/docs/plugins/durable-lambda), a [broker adapter](/docs/api-reference/adapters#node-and-message-workers), or a [retry-aware custom adapter](/docs/recipes/custom-adapter#retry-only-classified-handler-failures).
 
 ## Run authorization with retries
 

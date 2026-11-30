@@ -18,6 +18,7 @@ interface IWorkflowEntity<T = any, State = string | number> {
 	claimTransition(urn: string | number, eventId: string): Observable<TransitionClaim<T, State>>;
 	status(entity: T): State;
 	urn(entity: T): string | number;
+	version?(entity: T): number;
 }
 ```
 
@@ -29,6 +30,7 @@ interface IWorkflowEntity<T = any, State = string | number> {
 | `claimTransition(urn, eventId)` | The claim or receipt for this delivery. |
 | `status(entity)` | The entity's current state. |
 | `urn(entity)` | The entity's identifier. |
+| `version(entity)` | Optional. The workflow definition version the entity was created on. Defaults to `1`. Stamp it in `create()`. |
 
 ### TransitionClaim
 
@@ -47,6 +49,7 @@ type TransitionClaim<T, State> =
 				history?: WorkflowHistoryEntry,
 			): Observable<TransitionReceipt<T>>;
 			release(): Observable<void>;
+			renew?(): Observable<void>;
 		};
 ```
 
@@ -59,6 +62,8 @@ type TransitionClaim<T, State> =
 | `acquired` | The caller owns the entity's transition lease. |
 
 `commit()` must verify the owner's token, write the updated entity and receipt, and clear the claim atomically. A prior owner cannot commit after takeover. `release()` clears only the caller's own claim. When `history` is passed, store it in the receipt and return it unchanged from later claims.
+
+`renew()` is optional. It extends the claim's lease and fails if another worker took over. A handler calls it through `heartbeat()` from [`@Execution()`](/docs/api-reference/decorators#execution). Without `renew()`, `heartbeat()` throws `LeaseRenewalUnsupportedException`. A renewed claim still commits under the same ownership check.
 
 ### TransitionReceipt
 
@@ -88,20 +93,26 @@ Interface for workflow events.
 ```typescript
 interface IWorkflowEvent<T = any> {
 	event: string;
+	workflow?: string;
 	urn: string | number;
 	eventId: string;
 	payload?: T | object | string;
 	attempt: number;
+	redelivery?: number;
+	timeoutOf?: string | number;
 }
 ```
 
 ### Properties
 
 - `event`: Event name that triggers a transition (e.g., 'order.submit')
+- `workflow?`: Workflow name. Set it only when several workflows handle the same event name. Automatic continuations and timeout events set it for you.
 - `urn`: Unique resource name identifying the entity
 - `eventId`: Non-blank delivery ID. Reuse it for every retry and redelivery of the same logical event. Do not reuse it for a different event on the same entity.
 - `payload?`: Optional event payload data
 - `attempt`: Zero-based retry attempt number, managed by the adapter.
+- `redelivery?`: How many times a broker adapter deferred this event because the entity was busy, missing, or in another state. Managed by the adapter.
+- `timeoutOf?`: Set on a timeout event. The idle state it expires. An entity that has left that state ignores the event. Managed by the orchestrator.
 
 ### Example
 
@@ -127,9 +138,10 @@ Interface for workflow definitions.
 ```typescript
 interface IWorkflowDefinition<T, Event, State> {
   name: string;
+  version?: number;
   states: {
     finals: State[];
-    idles: IdleStateEntry<State>[];
+    idles: IdleStateEntry<State, Event>[];
     failed: State;
   };
   defaultCallbackTimeout?: Duration;
@@ -141,10 +153,11 @@ interface IWorkflowDefinition<T, Event, State> {
 
 ### Properties
 
-- `name`: Unique workflow name
+- `name`: Workflow name
+- `version?`: Definition version, default `1`. Classes that share a `name` must differ in `version`. The entity service's `version(entity)` picks the class that handles an entity.
 - `states`: State configuration
   - `finals`: Terminal states where the workflow is considered complete
-  - `idles`: Idle states (waiting for external events). Each entry can be a bare state value or an object with a per-state callback timeout (see [IdleStateEntry](#idlestateentry))
+  - `idles`: Idle states (waiting for external events). Each entry can be a bare state value or an object with a per-state callback timeout and an `onTimeout` event (see [IdleStateEntry](#idlestateentry))
   - `failed`: State committed for an unretriable handler error or when the last allowed handler attempt fails
 - `defaultCallbackTimeout?`: Default timeout applied to all idle states that do not specify their own timeout (see [Duration](#duration))
 - `transitions`: Array of transition definitions
@@ -275,10 +288,10 @@ A type representing an idle state entry in a workflow definition. It can be eith
 ### Signature
 
 ```typescript
-type IdleStateEntry<State> = State | { state: State; timeout?: Duration };
+type IdleStateEntry<State, Event = string> = State | { state: State; timeout?: Duration; onTimeout?: Event };
 ```
 
-When specified as an object, the `timeout` field overrides the workflow's `defaultCallbackTimeout` for that particular idle state.
+When specified as an object, the `timeout` field overrides the workflow's `defaultCallbackTimeout` for that particular idle state. `onTimeout` names the event the workflow receives when the wait passes without another event. A transition must accept that event from `state`, and the state needs a `timeout` or the workflow a `defaultCallbackTimeout`. The application fails at startup otherwise. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
 
 ### Example
 
@@ -365,6 +378,32 @@ Install the plugin and its schema library:
 | `@nestflow-js/validator-joi` | `joi` 18 | `joiPayloadValidator` |
 
 If handlers in the same module mix schema libraries, use `standardSchemaPayloadValidator` from `nestflow-js/core` for Standard Schema v1 schemas. For other formats, supply a custom `payloadValidator`.
+
+## WorkflowExecution
+
+The value that [`@Execution()`](/docs/api-reference/decorators#execution) injects into a handler.
+
+```typescript
+interface WorkflowExecution {
+  signal: AbortSignal;
+  heartbeat(): Promise<void>;
+}
+```
+
+`signal` aborts with the timeout, lease-loss, or cancellation error. `heartbeat()` renews the claim's lease and checks for cancellation. It throws the abort reason once the signal has aborted. JavaScript cannot preempt a handler, so the handler must check `signal` to stop early.
+
+## PayloadCodec
+
+Encodes handler outputs and history payloads before the entity service stores them, and decodes outputs read back from receipts. Use it to encrypt personal data at rest or to move large values to object storage.
+
+```typescript
+interface PayloadCodec {
+  encode(value: unknown): unknown | Promise<unknown>;
+  decode(stored: unknown): unknown | Promise<unknown>;
+}
+```
+
+`decode(encode(value))` must equal `value`. Register the codec under `WORKFLOW_PAYLOAD_CODEC` from `nestflow-js/core`. See [payload codec](/docs/api-reference/workflow-module#payload-codec).
 
 ## TEither
 

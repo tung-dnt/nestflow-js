@@ -85,7 +85,21 @@ Entries omit the event payload unless the workflow sets `history: { payload: tru
 
 ## Cancellation
 
-Subscribe to `orchestrator.requestCancellation(event, urn)` to persist a stop request when the entity provider exposes `cancellation`. The `event` selects the workflow's entity provider. Requests are idempotent and must be authorized by the host. A cancelled entity rejects new claims with `WorkflowCancelledException` from `nestflow-js/exception`. An already claimed transition can finish, but once cancellation is observed the orchestrator does not emit a continuation.
+Subscribe to `orchestrator.requestCancellation(event, urn, workflow?)` to persist a stop request when the entity provider exposes `cancellation`. The `event` selects the workflow's entity provider. Pass `workflow` when several workflows handle `event`. Requests are idempotent and must be authorized by the host. A cancelled entity rejects new claims with `WorkflowCancelledException` from `nestflow-js/exception`. An already claimed transition can finish, but once cancellation is observed the orchestrator does not emit a continuation. A running handler sees the request when it calls `heartbeat()` from [`@Execution()`](/docs/api-reference/decorators#execution).
+
+## Payload codec
+
+Register a [`PayloadCodec`](/docs/api-reference/interfaces#payloadcodec) under `WORKFLOW_PAYLOAD_CODEC` to keep plaintext out of the entity store:
+
+```typescript
+WorkflowModule.register({
+  entities,
+  workflows,
+  providers: [{ provide: WORKFLOW_PAYLOAD_CODEC, useClass: KmsPayloadCodec }],
+});
+```
+
+The orchestrator calls `encode()` on each handler output and on each history payload before `commit()`, so receipts and history entries hold only encoded values. It calls `decode()` on outputs it reads from a receipt, so `TransitResult.output` and automatic continuations carry the original value. Entity snapshots are not encoded. Without a provider, values pass through unchanged.
 
 ## Architecture
 

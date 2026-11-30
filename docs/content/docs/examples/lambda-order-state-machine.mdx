@@ -61,6 +61,8 @@ The adapter logs the approval callback ID to CloudWatch. To approve the order, s
 
 Read the example's [order entity service](https://github.com/tung-dnt/nestflow-js/blob/main/examples/lambda-order-state-machine/src/order/order-entity.service.ts) for the complete `claimTransition` implementation. The lease lets another worker recover an abandoned claim. The commit checks ownership and writes the order snapshot and receipt atomically. After takeover, the earlier owner cannot commit. The expiry checks use caller timestamps, not a DynamoDB server clock.
 
+The claim implements `renew()`, so a handler that runs longer than the 60-second lease calls `heartbeat()` from `@Execution()` to extend it. Receipts carry an `expiresAt` attribute, and the stack's DynamoDB TTL deletes them after 30 days. Keep that window longer than any redelivery or replay can arrive.
+
 A worker can stop after a handler calls an external service but before the transition commits. A later worker can then rerun the handler. Use `@EventId()` to make external side effects idempotent. See [retry and error handling](/docs/recipes/retry-and-error-handling#make-side-effects-idempotent).
 
 ## Remove the stack

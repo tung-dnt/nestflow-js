@@ -23,11 +23,13 @@ Require an `eventId` at your entry point. Use a producer's stable message ID or 
 
 Await `firstValueFrom(orchestrator.transit(event))` if you do not need retries. The subscription runs one attempt, even for handlers decorated with `@WithRetry`.
 
-For a custom Node transport, subscribe to `processWorkflowMessage(orchestrator, decodedMessage)` from `nestflow-js/adapter`. It validates the envelope and honors `@WithRetry` for one logical transition. It does not acknowledge the delivery or publish the next event.
+For a custom Node transport, subscribe to `processWorkflowMessage(orchestrator, decodedMessage)` from `nestflow-js/adapter`. It validates the envelope and executes one attempt. It returns `{ status: 'retry', nextEvent, delayMs }` for a handler retry and for a busy, missing, or out-of-order event. It does not acknowledge the delivery or publish anything. Publish `nextEvent` after `delayMs`, then acknowledge. `deliverWorkflowMessage(consume, publish, publishDelayed, raw)` does this for you.
 
-If the runtime owns checkpointing and backoff, implement `executeTransit` with `firstValueFrom(orchestrator.transitAttempt(event, canRetry))`. Schedule a new attempt only for a `retry` result. Keep `eventId` unchanged and increment `attempt`. See the [Durable Lambda adapter](/docs/plugins/durable-lambda) for checkpointed attempts.
+If the runtime owns checkpointing and backoff, implement `executeTransit` with `firstValueFrom(orchestrator.transitAttempt(event))`. Schedule a new attempt only for a `retry` result, after waiting `delayMs`. Keep `eventId` unchanged and increment `attempt`. See the [Durable Lambda adapter](/docs/plugins/durable-lambda) for checkpointed attempts.
 
-The last attempt passes `false` so a handler failure commits the configured failed state and its exhaustion receipt before the error propagates. Do not catch and retry thrown errors. Validation, guard, claim, storage, and post-commit errors are not handler retry signals. For HTTP, preserve the `409 Conflict` response when another transition holds the entity's claim.
+On the last attempt, a handler failure commits the configured failed state and its exhaustion receipt before the error propagates. Do not catch and retry thrown errors. Validation, guard, claim, storage, and post-commit errors are not handler retry signals. For HTTP, preserve the `409 Conflict` response when another transition holds the entity's claim.
+
+To pause an idle entity with a deadline, deliver the result's `timeoutEvent` after `timeout` passes. Its `eventId` is derived, so a repeated delivery replays the receipt. The orchestrator throws `StaleTimeoutException` when the entity has already left the idle state. Treat that as a dropped event, not a failure.
 
 ## Run in the current process
 

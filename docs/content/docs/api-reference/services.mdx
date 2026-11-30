@@ -26,28 +26,38 @@ Returns a cold Observable. Each subscription runs one attempt, emits one result 
 transit(params: IWorkflowEvent): Observable<TransitResult>
 ```
 
-Pass an [`IWorkflowEvent`](/docs/api-reference/interfaces#iworkflowevent) with a stable `eventId`. Subscribing again starts another attempt; a committed event uses its stored receipt instead of executing the handler again. Unsubscribing stops delivery to that observer, not work already started. Use `requestCancellation(event, urn)` for persisted workflow cancellation.
+Pass an [`IWorkflowEvent`](/docs/api-reference/interfaces#iworkflowevent) with a stable `eventId`. Subscribing again starts another attempt; a committed event uses its stored receipt instead of executing the handler again. Unsubscribing stops delivery to that observer, not work already started. A handler error commits the failed state and propagates, because `transit()` never retries. The result carries the committed handler's return value as `output`. A replay from a receipt returns the same value.
 
-#### `transitAttempt`
+#### `transitAttempt(event)`
 
-Returns a cold Observable for one adapter attempt per subscription. Use `canRetry: true` only when another handler attempt remains.
+Returns a cold Observable for one adapter attempt per subscription. When the handler's `@WithRetry` budget has another attempt after `event.attempt`, a handler error emits a retry request instead of failing the attempt.
 
 ```typescript
-transitAttempt(params: IWorkflowEvent, canRetry: false): Observable<TransitResult>;
-transitAttempt(
-	params: IWorkflowEvent,
-	canRetry: boolean,
-): Observable<TransitResult | { status: 'retry' }>;
+transitAttempt(params: IWorkflowEvent): Observable<TransitResult | RetryRequest>;
+
+type RetryRequest = { status: 'retry'; delayMs: number };
 ```
 
 | Outcome | Behavior |
 |---------|----------|
 | Event already committed | Uses the stored receipt instead of running the handler. An `exhausted` receipt raises `RetryExhaustedException`. |
-| Retryable handler error and `canRetry` is `true` | Releases the claim and returns `{ status: 'retry' }`. The adapter can schedule another attempt with the same ID. |
-| Retryable handler error and `canRetry` is `false` | Commits the failure state with an `exhausted` receipt and throws the handler error. Redelivery of that event reports exhaustion without running the handler. |
+| Retryable handler error and attempts remain | Releases the claim and emits `{ status: 'retry', delayMs }`. Deliver the same `eventId` with `attempt + 1` after `delayMs`. |
+| Retryable handler error on the last attempt, or no `@WithRetry` | Commits the failure state with an `exhausted` receipt and throws the handler error. Redelivery of that event reports exhaustion without running the handler. |
 | `UnretriableException` from the handler | Commits the failure state with an `unretriable` receipt and returns `{ status: 'final', state }`. |
+| Handler passes its `@OnEvent` timeout | Counts as a handler failure with `HandlerTimeoutException`. |
 
-A busy claim raises `ConflictException` (HTTP 409). A missing entity, invalid event ID, unknown event, invalid transition, or an event ID whose stored history entry names a different event raises `BadRequestException`. If guards rule out an otherwise matching transition in an idle state, the attempt returns `idle` instead. Validation, guard, storage, and post-commit errors propagate without requesting a retry.
+A delivery system can act on these errors:
+
+| Error | HTTP status | Meaning |
+|---------|----------|
+| `EntityBusyException` | 409 | Another transition holds the entity's claim and this event has no receipt. |
+| `EntityNotFoundException` | 400 | The entity does not exist yet. An event that overtook its creation can succeed later. |
+| `NoMatchingTransitionException` | 400 | No transition accepts the event in the entity's current state. An out-of-order event can match later. |
+| `UnknownWorkflowEventException` | 400 | No workflow handles the event, several do and the event names none, or the entity's definition version has no handler for it. |
+| `StaleTimeoutException` | none | A timeout event arrived after the entity left the idle state it expires. |
+| `RetryExhaustedException` | none | The event's retry budget was spent in an earlier attempt. |
+
+An invalid event ID, or an event ID whose stored history entry names a different event, raises `BadRequestException`. If guards rule out an otherwise matching transition in an idle state, the attempt returns `idle` instead. Validation, guard, storage, and post-commit errors propagate without requesting a retry.
 
 Promise-based callers can subscribe and await the single result with `firstValueFrom`:
 
@@ -62,25 +72,13 @@ const result = await firstValueFrom(orchestrator.transit({
 }));
 ```
 
-#### `getRetryConfig(event)`
+#### `requestCancellation(event, urn, workflow?)`
 
-Returns the retry configuration for a given event handler, if one was set via `@WithRetry`.
-
-##### Signature
+Returns a cold Observable that persists a cancellation request when the entity service exposes `cancellation`. Pass `workflow` when several workflows handle `event`.
 
 ```typescript
-getRetryConfig(event: string): IBackoffRetryConfig | undefined
+requestCancellation(event: string, urn: string | number, workflow?: string): Observable<boolean>
 ```
-
-##### Parameters
-
-- `event`: The event name to look up retry config for
-
-##### Returns
-
-The `IBackoffRetryConfig` if the handler has `@WithRetry`, otherwise `undefined`.
-
-The configuration describes the attempt limit and backoff. It does not change `transit()` behavior.
 
 ### Lifecycle
 

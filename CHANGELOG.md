@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.0 (unreleased)
 
 - Require a stable `eventId` and a storage-backed `claimTransition` implementation.
 - Retry only transient handler errors and persist terminal failure only after the last attempt.
@@ -16,7 +16,17 @@
 - Throw `RetryExhaustedException` when an event whose retry budget is spent is redelivered. Log each handler failure, and log an error when an entity service drops the history entry at commit.
 - Return the final state when cancellation is requested while the last handler runs. With a history provider, reject an `eventId` already used for a different event on the same entity.
 - Support several `WorkflowModule.register()` calls in one application by resolving each entity service in its workflow's own module. Each workflow runs with its own registration's payload validator, telemetry and history.
-- The RabbitMQ adapter rejects a delivery that raises `RetryExhaustedException` without requeue. Other workflow errors are still requeued.
+- Return the committed handler's value as `output` on `final`, `idle`, and `no_transition` results. A receipt replay returns the same value.
+- Carry handler retries and deferrals across broker deliveries. `processWorkflowMessage` honours the message `attempt` and returns `{ status: 'retry', nextEvent, delayMs }` for a handler retry and for a busy entity, a missing entity, or an unmatched transition. Deferrals use a `redelivery` counter, double from 1 second to 60 seconds, and stop after 8 with `RedeliveryExhaustedException`. Direct `transit()` calls never retry.
+- Add `EntityBusyException` (409), `EntityNotFoundException`, `NoMatchingTransitionException`, `RedeliveryExhaustedException`, `UnknownWorkflowEventException`, `StaleTimeoutException`, `HandlerTimeoutException`, and `LeaseRenewalUnsupportedException`. Dead-letter malformed messages, `UnknownWorkflowEventException`, `RetryExhaustedException`, and `RedeliveryExhaustedException` instead of redelivering them.
+- Add lease renewal. A claim can implement `renew()`. `@Execution()` gives a handler `{ signal, heartbeat() }`, `@OnEvent(event, { timeout })` aborts the signal and fails the attempt with `HandlerTimeoutException`, and `heartbeat()` observes cancellation. JavaScript cannot preempt a handler, so a handler must watch `signal`.
+- Turn idle timeouts into transitions with `idles: [{ state, timeout, onTimeout }]`. An idle result carries `timeoutEvent` with a derived `eventId` and `timeoutOf`. Durable Lambda delivers it when the callback times out. Broker adapters schedule it through `publishDelayed` and drop it once the entity has left the state. Re-entering the same idle state before an old deadline can expire the new visit.
+- Add `onCallback` and `rollover: { maxIterations, start }` options to `DurableLambdaEventHandler`. A rolled-over execution returns status `rolled_over`. The adapter detects SDK 1.x callback timeouts by the message `Callback timed out`.
+- Route events by `workflow`. Several workflows can handle one event name. `IWorkflowEvent.workflow` and `DurableWorkflowEvent.workflow` pick one, and an event that several workflows handle without it fails with `UnknownWorkflowEventException`. `@Workflow({ version })` and `IWorkflowEntity.version(entity)` keep in-flight entities on the definition version they started with. `requestCancellation(event, urn, workflow?)` takes the workflow name.
+- Add the `WORKFLOW_PAYLOAD_CODEC` provider (`PayloadCodec { encode, decode }`) to encode handler outputs and history payloads at rest. Add `InMemoryWorkflowEntity.pruneReceipts(committedBeforeMs)`. The DynamoDB example expires receipts after 30 days with a TTL attribute.
+- Breaking: `OrchestratorService.transitAttempt(event)` no longer takes `canRetry`. It emits `{ status: 'retry', delayMs }` while the `@WithRetry` budget has another attempt. `getRetryConfig()` is removed.
+- Breaking: `createRabbitMQAdapter`, `createAzureServiceBusAdapter`, and `createGcpPubSubAdapter` require `publishDelayed(event, delayMs)`. `createAzureServiceBusAdapter` also requires `deadLetter(message, error)`. `deliverWorkflowMessage` takes `publishDelayed` as its third argument.
+- Breaking: a busy claim raises `EntityBusyException`, a missing entity `EntityNotFoundException`, and an unmatched transition `NoMatchingTransitionException`. Each extends the class it replaced, so HTTP statuses do not change. A broker adapter defers these events instead of requeueing them through the broker.
 
 ## v0.1.15
 

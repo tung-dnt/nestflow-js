@@ -8,10 +8,10 @@ Keep the `@Workflow` definition and event handlers independent of the host. Choo
 | Deployment | Adapter | Who drives the next transition? |
 | --- | --- | --- |
 | Single Node service | `runInProcess` | The current process follows automatic transitions. The caller resumes a paused workflow. |
-| Server or container with RabbitMQ | `createRabbitMQAdapter` | A worker consumes one event. A separate dispatcher publishes the next event. |
+| Server or container with RabbitMQ | `createRabbitMQAdapter` | A worker consumes one event and publishes the next one. |
 | AWS Durable Lambda | `DurableLambdaEventHandler` | AWS checkpoints attempts and waits for callbacks. |
-| Azure Functions with Service Bus | `createAzureServiceBusAdapter` | A queue-triggered function processes an event. A timer-triggered function dispatches pending work. |
-| Google Cloud Run with Pub/Sub | `createGcpPubSubAdapter` | Pub/Sub pushes an event to a private service. A scheduled request dispatches pending work. |
+| Azure Functions with Service Bus | `createAzureServiceBusAdapter` | A queue-triggered function processes an event and publishes the next one. |
+| Google Cloud Run with Pub/Sub | `createGcpPubSubAdapter` | Pub/Sub pushes an event to a private service. The service publishes the next one. |
 
 ## Single Node service
 
@@ -24,11 +24,15 @@ Use the in-process runner for a local tool, a test service, or work you can affo
 Choose a broker when several replicas must process work or new workers must finish work left by a stopped worker. In the [broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow), PostgreSQL owns the entity and RabbitMQ carries events. One message triggers one logical transition, not the whole workflow.
 
 1. The worker obtains the entity's [transition claim](/docs/concepts/entity-service) before running the handler. On success, the store commits the new state and event receipt in the same transaction.
-2. The worker publishes `result.nextEvent` for a `continued` result, then acknowledges the inbound message. If it dies before acknowledging, redelivery uses the **original workflow event ID** to find the receipt, skips the handler, and publishes the same continuation event ID again.
+2. The worker publishes the next message, then acknowledges the inbound message. A `continued` result publishes `result.nextEvent`. A handler retry and a deferred event publish a delayed copy through your `publishDelayed`. If the worker dies before acknowledging, redelivery uses the **original workflow event ID** to find the receipt, skips the handler, and publishes the same continuation event ID again.
 
 The receipt and the late acknowledgement replace an outbox: the inbound message stays on the broker until its continuation is. Preserve receipts for at least the redelivery and replay window. Use the entity ID and event ID as an idempotency key for external effects. A payment call can succeed even if the worker dies before committing its receipt.
 
-`idle` and `no_transition` require a new external event. The broker adapters do not schedule a timeout from the result's `timeout` field. If a deadline changes business state, persist the deadline and arrange delivery of an explicit timeout event. Configure bounded broker redelivery and a dead-letter destination for invalid or exhausted messages. Keep handler attempts and their backoff within the host's execution and message-lock limits.
+A busy entity, a missing entity, or an event that no transition accepts yet is deferred, not failed. The adapter republishes the event after 1 second, doubling to 60 seconds, up to 8 times. Then it dead-letters the message. A malformed message, an event no workflow handles, and an exhausted retry budget go to the dead-letter target at once. Give every queue or subscription a dead-letter destination.
+
+`idle` and `no_transition` require a new external event. An idle state that declares `onTimeout` also returns a `timeoutEvent`. The adapters schedule it with `publishDelayed` after the state's timeout, and drop it once the entity has left the state. Without `onTimeout`, the adapters schedule nothing. To change business state at a deadline, persist the deadline and deliver an explicit timeout event yourself. Keep handler attempts within the host's execution and message-lock limits. Backoff does not hold the lock, because a retry is a new delayed message.
+
+Each host brings its own delay mechanism. RabbitMQ's per-message TTL expires only at the head of a queue, so a long delay holds back shorter ones behind it. Pub/Sub has no per-message delay, and the example holds the push request open until the delay passes. Set its acknowledgement deadline above the longest delay, or use Cloud Tasks for longer ones.
 
 ## AWS serverless
 

@@ -19,9 +19,9 @@ async onSubmit(@Entity() order: Order) {
 }
 ```
 
-The orchestrator stores the handler output in the transition receipt. If the workflow continues automatically, the output becomes the next event's payload. Return only serializable data that is safe to persist.
+The orchestrator stores the handler output in the transition receipt and returns it as `output` on the [transit result](/docs/api-reference/adapters#transitresult). A replay from the receipt returns the same value. If the workflow continues automatically, the output becomes the next event's payload. Return only serializable data that is safe to persist.
 
-**Constraint:** Event names must be globally unique across all workflow classes. Duplicate `@OnEvent` handlers for the same event throw at startup.
+**Constraint:** One workflow class, identified by its `name` and `version`, has one handler per event name. A duplicate throws at startup. Different workflows can handle the same event name. Set [`workflow`](/docs/api-reference/interfaces#iworkflowevent) on the event to pick one. Without it, an event that several workflows handle fails with `UnknownWorkflowEventException`. Automatic continuations and timeout events set `workflow` for you.
 
 ## Parameter Injection
 
@@ -57,6 +57,33 @@ async onSubmit(
 Injects the stable delivery ID. Combine it with the entity ID for downstream idempotency when calling a payment service or another system with side effects. A crash before the transition commits can cause the handler to run again.
 
 If the handler has no parameter decorators, it receives `{ entity, payload }` as a single argument.
+
+### @Execution()
+
+Injects `{ signal, heartbeat() }` for [long-running handlers](#long-running-handlers).
+
+## Long-running handlers
+
+The claim's lease lasts a fixed time. A handler that outlives it can lose the claim, and another worker can then run the same event. Three tools keep a slow handler safe:
+
+- `@OnEvent(event, { timeout })` bounds the attempt. When the time passes, the `@Execution()` signal aborts and the attempt fails with `HandlerTimeoutException`. The failure follows the [retry rules](/docs/recipes/retry-and-error-handling#classify-failures).
+- `heartbeat()` renews the claim's lease. It needs an entity service whose claim implements `renew()`. Otherwise it throws `LeaseRenewalUnsupportedException`.
+- `heartbeat()` also checks for a cancellation request. A handler that sees one stops without committing a failure, and the delivery is dropped.
+
+```typescript
+@OnEvent('report.build', { timeout: { minutes: 10 } })
+async build(@Entity() report: Report, @Execution() { signal, heartbeat }: WorkflowExecution) {
+  for (const chunk of report.chunks) {
+    signal.throwIfAborted();
+    await render(chunk, { signal });
+    await heartbeat();
+  }
+}
+```
+
+When `heartbeat()` finds the lease lost or cancellation requested, it aborts the signal and throws. Call it between units of work, and pass `signal` to the I/O the handler starts.
+
+**JavaScript cannot preempt a handler.** A handler that ignores `signal` keeps running after its attempt has failed. Its side effects can then overlap with the next attempt, so make them idempotent with [`@EventId()`](#eventid).
 
 ## @OnDefault
 
