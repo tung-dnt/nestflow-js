@@ -1,4 +1,5 @@
 import type { IWorkflowEvent } from '@/core';
+import { UnknownWorkflowEventException } from '@/exception/unknown-workflow-event.exception';
 import { deliverWorkflowMessage, type WorkflowConsumer } from './broker-delivery';
 import { InvalidWorkflowMessageError } from './message-workflow.adapter';
 
@@ -53,7 +54,7 @@ export function createGcpPubSubAdapter({ topic, subscription, consume }: GcpPubS
     try {
       await deliverWorkflowMessage(consume, publish, raw);
     } catch (error) {
-      if (error instanceof InvalidWorkflowMessageError) return 400;
+      if (error instanceof InvalidWorkflowMessageError || error instanceof UnknownWorkflowEventException) return 400;
       throw error;
     }
     return 204;

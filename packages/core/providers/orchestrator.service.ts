@@ -15,6 +15,7 @@ import {
 } from '@/core';
 import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
 import { UnretriableException } from '@/exception/unretriable.exception';
+import { UnknownWorkflowEventException } from '@/exception/unknown-workflow-event.exception';
 import { WorkflowCancelledException } from '@/exception/workflow-cancelled.exception';
 import {
   BadRequestException,
@@ -163,7 +164,7 @@ export class OrchestratorService implements OnModuleInit {
   requestCancellation(event: string, urn: string | number): Observable<boolean> {
     return defer(() => {
       const route = this.routes.get(event);
-      if (!route) throw new BadRequestException(`No workflow found for event: ${event}`);
+      if (!route) throw new UnknownWorkflowEventException(event);
       const cancellation = route.entityService.cancellation;
       if (!cancellation) throw new BadRequestException('Workflow cancellation is not configured');
       return cancellation.request(urn);
@@ -224,7 +225,7 @@ export class OrchestratorService implements OnModuleInit {
       throw new BadRequestException('A stable workflow eventId is required');
     }
 
-    if (!route) throw new BadRequestException(`No workflow found for event: ${event}`);
+    if (!route) throw new UnknownWorkflowEventException(event);
     const { definition, instance, defaultHandler, entityService, handlerName, handler, logger } = route;
     const router = this.routerHelperFactory.create(event, entityService, definition);
     logger.log(`Handling workflow event ${event}`, { urn, eventId, handler: handlerName });

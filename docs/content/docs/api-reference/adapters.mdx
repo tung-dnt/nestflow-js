@@ -66,7 +66,7 @@ An adapter can await `firstValueFrom(transitAttempt(event, canRetry))` to suppor
 
 The orchestrator raises `ConflictException` (HTTP 409) when the entity has a live claim and the event has no receipt. A delivery system can requeue the original event with backoff. A custom HTTP adapter must validate its input before passing it to the orchestrator. A queue adapter must preserve the producer's logical event ID across redeliveries.
 
-The RabbitMQ adapter rejects `RetryExhaustedException` without requeue, because the entity is already committed to its failed state. It requeues every other workflow error, including `BadRequestException` for an unknown event, a missing entity, or an unmatched transition, because a later delivery can succeed. Give every queue or subscription a delivery limit and a dead-letter target so a message that keeps failing stops being redelivered.
+The RabbitMQ adapter rejects malformed messages, `UnknownWorkflowEventException` (HTTP 400, no workflow handles the event name), and `RetryExhaustedException` without requeue, because redelivery cannot change the outcome. The GCP Pub/Sub adapter answers the first two with 400. Both redeliver every other workflow error, including `BadRequestException` for a missing entity or an unmatched transition, because an out-of-order event can succeed on a later delivery. Give every queue or subscription a delivery limit and a dead-letter target so a message that keeps failing stops being redelivered.
 
 ## DurableWorkflowEvent
 

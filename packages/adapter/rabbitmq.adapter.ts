@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { IWorkflowEvent } from '@/core';
 import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
+import { UnknownWorkflowEventException } from '@/exception/unknown-workflow-event.exception';
 import { deliverWorkflowMessage, type WorkflowConsumer } from './broker-delivery';
 import { InvalidWorkflowMessageError } from './message-workflow.adapter';
 
@@ -80,7 +81,10 @@ export function createRabbitMQAdapter<Delivery extends RabbitMQDelivery>({
     try {
       await deliverWorkflowMessage(consume, publish, raw);
     } catch (error) {
-      const deadLetter = error instanceof InvalidWorkflowMessageError || error instanceof RetryExhaustedException;
+      const deadLetter =
+        error instanceof InvalidWorkflowMessageError ||
+        error instanceof UnknownWorkflowEventException ||
+        error instanceof RetryExhaustedException;
       channel.reject(message, !deadLetter);
       if (!deadLetter) throw error;
       return true;
