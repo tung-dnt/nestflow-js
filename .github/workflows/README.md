@@ -12,7 +12,7 @@ uploads `dist/` as `build-output` for seven days.
 [`release.yml`](release.yml) runs on pushes to `main`, except version bump commits,
 and on manual dispatch. It runs the same checks as CI before bumping the version,
 updating the changelog, committing, and tagging. It publishes the core package
-and four scoped validator packages before creating the GitHub release. See
+and the scoped Joi validator package before creating the GitHub release. See
 [publishing](../../PUBLISHING.md) for package names and token permissions.
 
 To release manually, open **Actions → Release → Run workflow** and choose
@@ -139,26 +139,12 @@ Add to README.md:
 
 ## 📝 Changelog Management
 
-Update `CHANGELOG.md` before release:
-
-```markdown
-## [0.0.2] - 2024-12-26
-
-### Added
-- New feature X
-- New feature Y
-
-### Fixed
-- Bug fix Z
-
-### Changed
-- Updated dependency A
-```
+The release workflow generates `CHANGELOG.md` from Conventional Commits. Do not edit it by hand. Put upgrade notes in `docs/content/docs/migration.mdx`.
 
 ## 🎯 Best Practices
 
 1. **Always test locally** before pushing
-2. **Update CHANGELOG.md** for each release
+2. **Write Conventional Commits** so the changelog is accurate
 3. **Use semantic versioning** (MAJOR.MINOR.PATCH)
 4. **Tag releases** for traceability
 5. **Monitor Actions** for failures

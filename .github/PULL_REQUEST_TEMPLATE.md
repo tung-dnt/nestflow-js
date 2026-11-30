@@ -27,7 +27,6 @@
 - [ ] New and existing unit tests pass locally with my changes
 - [ ] I have run `bun run typecheck` and it passes
 - [ ] I have run `bun run build` and it succeeds
-- [ ] I have updated the CHANGELOG.md (if applicable)
 
 ## Testing
 
