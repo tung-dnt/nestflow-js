@@ -55,6 +55,12 @@ export interface DurableCallbackRegistration {
 export interface DurableLambdaEventHandlerOptions {
   /** Persist or publish each callback ID so the app can resume the entity. Runs at least once per wait. */
   onCallback?: (registration: DurableCallbackRegistration) => Promise<void>;
+  /**
+   * Bound one execution's history: after `maxIterations` loop iterations, at the next external event, call
+   * `start(next)` and end this execution with status `rolled_over`. `start` invokes the function again; give
+   * the execution a name derived from `next.urn` and `next.eventId` so a repeated start is deduplicated.
+   */
+  rollover?: { maxIterations: number; start: (next: DurableWorkflowEvent) => Promise<void> };
 }
 
 const DEFAULT_CALLBACK_TIMEOUT = { hours: 24 };
@@ -152,6 +158,36 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
     ctx: IDurableContext,
   ): Promise<IWorkflowEvent> {
     return ctx.step(`${result.nextEvent.event}:${iteration}`, async () => result.nextEvent);
+  }
+
+  protected override async handOff(
+    previous: TransitResult,
+    next: IWorkflowEvent,
+    iteration: number,
+    ctx: IDurableContext,
+  ): Promise<DurableWorkflowResult | undefined> {
+    const { rollover } = this.options;
+    // Hand off only at an external event, where the state is known and no auto-transition chain is cut.
+    if (
+      !rollover ||
+      iteration < rollover.maxIterations ||
+      previous.status === 'final' ||
+      previous.status === 'continued'
+    ) {
+      return undefined;
+    }
+    const successor: DurableWorkflowEvent = {
+      urn: next.urn,
+      eventId: next.eventId,
+      initialEvent: next.event,
+      payload: next.payload,
+      ...(next.workflow !== undefined && { workflow: next.workflow }),
+    };
+    await ctx.step(`rollover:${iteration}`, async () => {
+      await rollover.start(successor);
+      return successor;
+    });
+    return { urn: next.urn, status: 'rolled_over', state: previous.state };
   }
 
   protected onNoTransition(

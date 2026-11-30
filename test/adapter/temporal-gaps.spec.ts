@@ -12,6 +12,7 @@ import {
   DurableLambdaEventHandler,
   InMemoryWorkflowEntity,
   processWorkflowMessage,
+  type DurableWorkflowEvent,
   type DurableWorkflowResult,
   type RabbitMQChannel,
   type WorkflowConsumer,
@@ -731,7 +732,60 @@ describe('Durable adapter on the AWS local runner', () => {
 });
 
 describe('(h) long-lived Durable entities', () => {
-  test.todo('the Durable loop rolls over to a new execution after the configured iteration or age limit');
+  @Workflow<Doc, string, string>({
+    name: 'NotebookWorkflow',
+    entityService: docs,
+    states: { finals: ['closed'], idles: ['open'], failed: 'failed' },
+    transitions: [
+      { from: ['draft'], to: 'open', event: 'doc.open' },
+      { from: ['open'], to: 'open', event: 'doc.note' },
+      { from: ['open'], to: 'closed', event: 'doc.close' },
+    ],
+  })
+  class NotebookWorkflow {
+    notes = 0;
+
+    @OnEvent('doc.open')
+    async open() {}
+
+    @OnEvent('doc.note')
+    async note() {
+      this.notes++;
+    }
+
+    @OnEvent('doc.close')
+    async close() {}
+  }
+
+  test('the loop hands the next external event to a new execution after maxIterations', async () => {
+    const { app, store } = await boot([NotebookWorkflow]);
+    await firstValueFrom(store.create());
+    const start = vi.fn(async () => {});
+    const handler = DurableLambdaEventHandler(app, mockWithDurableExecution, { rollover: { maxIterations: 2, start } });
+
+    const first = new MockDurableContext();
+    const running = handler({ urn: 'doc-1', eventId: 'open-1', initialEvent: 'doc.open' }, first);
+    for (const wait of ['idle:open:0', 'idle:open:1']) {
+      await first.waitUntilCallbackRegistered(wait);
+      first.submitCallback(wait, JSON.stringify({ event: 'doc.note' }));
+    }
+    await expect(running).resolves.toEqual({ urn: 'doc-1', status: 'rolled_over', state: 'open' });
+    expect(app.get(NotebookWorkflow).notes).toBe(1);
+    expect(start).toHaveBeenCalledExactlyOnceWith({
+      urn: 'doc-1',
+      eventId: first.getStepResult('callback-event-id:1'),
+      initialEvent: 'doc.note',
+      payload: undefined,
+    });
+
+    const [[successor]] = start.mock.calls as unknown as [[DurableWorkflowEvent]];
+    const second = new MockDurableContext();
+    const resumed = handler(successor, second);
+    await second.waitUntilCallbackRegistered('idle:open:0');
+    second.submitCallback('idle:open:0', JSON.stringify({ event: 'doc.close' }));
+    await expect(resumed).resolves.toEqual({ urn: 'doc-1', status: 'completed', state: 'closed' });
+    expect(app.get(NotebookWorkflow).notes).toBe(2);
+  });
 });
 
 describe('(i)/(j) receipts at rest', () => {

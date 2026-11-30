@@ -41,7 +41,22 @@ export abstract class BaseWorkflowAdapter<TContext, TResult> {
       }
 
       iteration++;
+      const handoff = await this.handOff(result, currentEvent, iteration, ctx);
+      if (handoff !== undefined) return handoff;
     }
+  }
+
+  /**
+   * Called with the next event before it runs. Return a result to end this run and leave `next` to another
+   * execution, e.g. to bound a long-lived entity's history. The default keeps looping.
+   */
+  protected async handOff(
+    _previous: TransitResult,
+    _next: IWorkflowEvent,
+    _iteration: number,
+    _ctx: TContext,
+  ): Promise<TResult | undefined> {
+    return undefined;
   }
 
   // ─── Abstract hooks ────────────────────────────────────────────────
