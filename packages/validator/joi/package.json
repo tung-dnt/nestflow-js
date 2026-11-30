@@ -1,6 +1,6 @@
 {
   "name": "@nestflow-js/validator-joi",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Joi payload validation for nestflow-js workflow handlers",
   "license": "MIT",
   "repository": {

@@ -1,3 +1,15 @@
+## v0.5.2
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.1...v0.5.2)
+
+### 📦 Build
+
+- **deps:** Batch the second wave of Dependabot updates and move the docs to fumadocs 16 ([#28](https://github.com/tung-dnt/nestflow-js/pull/28))
+
+### ❤️ Contributors
+
+- Tung_dnt ([@tung-dnt](https://github.com/tung-dnt))
+
 ## v0.5.1
 
 [compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.0...v0.5.1)
