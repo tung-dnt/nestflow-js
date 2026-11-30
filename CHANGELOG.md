@@ -1,3 +1,15 @@
+## v0.5.3
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.2...v0.5.3)
+
+### 📖 Documentation
+
+- Sync the docs site with 0.5 and make every page task-first ([2d25de1](https://github.com/tung-dnt/nestflow-js/commit/2d25de1))
+
+### ❤️ Contributors
+
+- Tung-dnt <tungdnt779901@gmail.com>
+
 ## v0.5.2
 
 [compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.1...v0.5.2)
