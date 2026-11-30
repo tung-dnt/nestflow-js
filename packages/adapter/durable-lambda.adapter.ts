@@ -8,7 +8,9 @@ export interface DurableWorkflowEvent {
   urn: string | number;
   eventId: string;
   initialEvent: string;
-  payload?: any;
+  /** Workflow name; required only when several workflows handle `initialEvent`. */
+  workflow?: string;
+  payload?: unknown;
 }
 
 export interface DurableWorkflowResult {
@@ -102,6 +104,7 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
       eventId: event.eventId,
       payload: event.payload,
       attempt: 0,
+      ...(event.workflow !== undefined && { workflow: event.workflow }),
     };
     return this.runWorkflowLoop(initialEvent, ctx);
   }
@@ -189,16 +192,21 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
       urn: event.urn,
       eventId: await ctx.step(`callback-event-id:${iteration}`, async () => randomUUID(), NO_STEP_RETRY),
       attempt: 0,
+      ...(event.workflow !== undefined && { workflow: event.workflow }),
     };
   }
 }
 
-/** The SDK raises `CallbackTimeoutError`, possibly wrapped by its child-context error, when a wait times out. */
+/**
+ * SDK 3.x raises `CallbackTimeoutError`; SDK 1.x raises a plain `CallbackError` whose message says it timed out.
+ * Either may arrive wrapped by the SDK's child-context error.
+ */
 function isCallbackTimeout(error: unknown): boolean {
   for (let node = error, depth = 0; node instanceof Error && depth < 5; node = node.cause, depth++) {
-    if (node.name === 'CallbackTimeoutError' || ('errorType' in node && node.errorType === 'CallbackTimeoutError')) {
-      return true;
-    }
+    const errorType = 'errorType' in node ? node.errorType : undefined;
+    if (node.name === 'CallbackTimeoutError' || errorType === 'CallbackTimeoutError') return true;
+    // shortcut: SDK 1.x has no timeout error class, so match its message; drop this once 3.x is the floor.
+    if (errorType === 'CallbackError' && node.message === 'Callback timed out') return true;
   }
   return false;
 }

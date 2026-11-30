@@ -85,4 +85,7 @@ export interface IWorkflowEntity<T = any, State = string | number> {
    * @returns The entity's URN
    */
   urn(entity: T): string | number;
+
+  /** The definition version the entity was created on; defaults to `1`. Stamp it in `create()`. */
+  version?(entity: T): number;
 }

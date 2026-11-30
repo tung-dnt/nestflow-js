@@ -92,12 +92,17 @@ function parseMessage(raw: unknown): IWorkflowEvent<unknown> {
   if (timeoutOf !== undefined && typeof timeoutOf !== 'string' && typeof timeoutOf !== 'number') {
     throw new InvalidWorkflowMessageError('A workflow timeoutOf state must be a string or number');
   }
+  const workflow = Object.hasOwn(raw, 'workflow') ? raw.workflow : undefined;
+  if (workflow !== undefined && (typeof workflow !== 'string' || !workflow.trim())) {
+    throw new InvalidWorkflowMessageError('A workflow name must be a non-empty string');
+  }
   return {
     event,
     eventId,
     urn,
     payload: Object.hasOwn(raw, 'payload') ? raw.payload : undefined,
     attempt,
+    ...(workflow !== undefined && { workflow }),
     ...(redelivery > 0 && { redelivery }),
     ...(timeoutOf !== undefined && { timeoutOf }),
   };

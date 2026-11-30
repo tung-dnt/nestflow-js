@@ -18,6 +18,8 @@
 export interface IWorkflowEvent<T = any> {
   /** Event name that matches a transition's `event` field. */
   event: string;
+  /** Workflow name; required only when several workflows handle the same event name. */
+  workflow?: string;
   /** Unique resource name identifying the entity instance. */
   urn: string | number;
   /** Stable delivery ID. Redeliveries of the same logical event must reuse it. */

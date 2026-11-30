@@ -3,6 +3,8 @@
  * Tests with bodies assert shipped behaviour.
  * `test.todo` marks gaps with no API yet; write the body alongside the feature.
  */
+import { withDurableExecution } from '@aws/durable-execution-sdk-js';
+import { LocalDurableTestRunner, WaitingOperationStatus } from '@aws/durable-execution-sdk-js-testing';
 import {
   createAzureServiceBusAdapter,
   createGcpPubSubAdapter,
@@ -10,6 +12,7 @@ import {
   DurableLambdaEventHandler,
   InMemoryWorkflowEntity,
   processWorkflowMessage,
+  type DurableWorkflowResult,
   type RabbitMQChannel,
   type WorkflowConsumer,
 } from '@/adapter';
@@ -38,7 +41,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { defer, firstValueFrom, map, of, type Observable } from 'rxjs';
-import { afterEach, describe, expect, test, vi } from 'vite-plus/test';
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vite-plus/test';
 import { MockDurableContext, mockWithDurableExecution } from '../e2e/fixtures/mock-durable-context';
 
 const subscription = 'projects/test/subscriptions/docs';
@@ -437,6 +440,7 @@ describe('(c) idle timeouts drive transitions', () => {
     const [first, second] = runs.map(({ ctx }) => ctx.getStepResult('transit:doc.request:0:0').timeoutEvent);
     expect(first).toEqual({
       event: 'doc.expire',
+      workflow: 'ApprovalWorkflow',
       urn: 'doc-1',
       eventId: expect.any(String),
       attempt: 0,
@@ -549,12 +553,181 @@ describe('(k) handler output reaches the caller', () => {
 });
 
 describe('(f) handler scoping', () => {
-  test.todo('two workflows may declare the same event name without colliding');
+  const notes = 'test.gaps.notes';
+
+  function archiveWorkflow(name: string, entityService: string) {
+    @Workflow<Doc, string, string>({
+      name,
+      entityService,
+      states: { finals: ['archived'], idles: [], failed: 'failed' },
+      transitions: [
+        { from: ['draft'], to: 'filed', event: 'archive' },
+        { from: ['filed'], to: 'archived', event: 'seal' },
+      ],
+    })
+    class ArchiveWorkflow {
+      @OnEvent('archive')
+      async archive() {
+        return name;
+      }
+
+      @OnEvent('seal')
+      async seal() {}
+    }
+    return ArchiveWorkflow;
+  }
+
+  async function bootTwo() {
+    const noteStore = new DocStore();
+    const booted = await boot([archiveWorkflow('DocArchive', docs), archiveWorkflow('NoteArchive', notes)], undefined, [
+      { provide: notes, useValue: noteStore },
+    ]);
+    await firstValueFrom(booted.store.create());
+    await firstValueFrom(noteStore.create());
+    return { ...booted, noteStore };
+  }
+
+  test('two workflows declare the same event names, and the event picks one by workflow', async () => {
+    const { orchestrator, store, noteStore } = await bootTwo();
+    const result = await firstValueFrom(orchestrator.transit(docEvent('archive', 'a-1', { workflow: 'NoteArchive' })));
+    expect(result).toMatchObject({ status: 'continued', nextEvent: { event: 'seal', workflow: 'NoteArchive' } });
+    expect((await firstValueFrom(noteStore.load('doc-1')))?.state).toBe('filed');
+    expect((await firstValueFrom(store.load('doc-1')))?.state).toBe('draft');
+    if (result.status !== 'continued') throw new Error('Expected a continuation');
+    await expect(firstValueFrom(orchestrator.transit(result.nextEvent))).resolves.toMatchObject({ status: 'final' });
+    expect((await firstValueFrom(noteStore.load('doc-1')))?.state).toBe('archived');
+  });
+
+  test('an ambiguous event without a workflow is a permanent rejection naming the candidates', async () => {
+    const { orchestrator } = await bootTwo();
+    const ambiguous = firstValueFrom(orchestrator.transit(docEvent('archive')));
+    await expect(ambiguous).rejects.toBeInstanceOf(UnknownWorkflowEventException);
+    await expect(ambiguous).rejects.toThrow('DocArchive, NoteArchive');
+  });
 });
 
 describe('(g) definition versioning', () => {
-  test.todo('an entity created on v1 keeps routing through v1 after v2 registers');
-  test.todo('Durable: changing a step name for an in-flight execution is caught by a golden-history test');
+  class VersionedDocStore extends DocStore {
+    version(doc: Doc): number {
+      return doc.version ?? 1;
+    }
+  }
+
+  function policy(version: number, submitTo: string) {
+    @Workflow<Doc, string, string>({
+      name: 'PolicyWorkflow',
+      version,
+      entityService: docs,
+      states: { finals: ['review', 'approved'], idles: [], failed: 'failed' },
+      transitions: [{ from: ['draft'], to: submitTo, event: 'policy.submit' }],
+    })
+    class Policy {
+      @OnEvent('policy.submit')
+      async submit() {
+        return version;
+      }
+    }
+    return Policy;
+  }
+
+  test('each entity keeps routing through the definition version it was created on', async () => {
+    const store = new VersionedDocStore();
+    const { orchestrator } = await boot([policy(1, 'review'), policy(2, 'approved')], store);
+    store.seed({ id: 'old', state: 'draft', version: 1 });
+    store.seed({ id: 'new', state: 'draft', version: 2 });
+    const submit = (urn: string) => firstValueFrom(orchestrator.transit({ ...docEvent('policy.submit'), urn }));
+    await expect(submit('old')).resolves.toEqual({ status: 'final', state: 'review', output: 1 });
+    await expect(submit('new')).resolves.toEqual({ status: 'final', state: 'approved', output: 2 });
+  });
+
+  test('an entity on a version without a handler for the event is rejected permanently, and its claim released', async () => {
+    const store = new VersionedDocStore();
+    const { orchestrator } = await boot([policy(2, 'approved')], store);
+    store.seed({ id: 'doc-1', state: 'draft', version: 1 });
+    const rejected = firstValueFrom(orchestrator.transit(docEvent('policy.submit')));
+    await expect(rejected).rejects.toBeInstanceOf(UnknownWorkflowEventException);
+    await expect(rejected).rejects.toThrow('version 1');
+    await expect(firstValueFrom(store.claimTransition('doc-1', 'probe'))).resolves.toMatchObject({ kind: 'acquired' });
+  });
+
+  test('versions of one workflow must share an entity service', async () => {
+    @Workflow<Doc, string, string>({
+      name: 'PolicyWorkflow',
+      version: 3,
+      entityService: 'test.gaps.other',
+      states: { finals: ['approved'], idles: [], failed: 'failed' },
+      transitions: [{ from: ['draft'], to: 'approved', event: 'policy.submit' }],
+    })
+    class PolicyOnOtherStore {
+      @OnEvent('policy.submit')
+      async submit() {}
+    }
+    await expect(
+      boot([policy(1, 'review'), PolicyOnOtherStore], undefined, [
+        { provide: 'test.gaps.other', useValue: new DocStore() },
+      ]),
+    ).rejects.toThrow('must use the same entity service');
+  });
+});
+
+describe('Durable adapter on the AWS local runner', () => {
+  beforeAll(() => LocalDurableTestRunner.setupTestEnvironment({ skipTime: true }));
+  afterAll(() => LocalDurableTestRunner.teardownTestEnvironment());
+
+  test('(c) a real SDK callback timeout delivers the onTimeout event', async () => {
+    @Workflow<Doc, string, string>({
+      name: 'ExpiringReview',
+      entityService: docs,
+      states: {
+        finals: ['expired', 'published'],
+        idles: [{ state: 'review', timeout: { seconds: 1 }, onTimeout: 'doc.expire' }],
+        failed: 'failed',
+      },
+      transitions: [
+        { from: ['draft'], to: 'review', event: 'doc.submit' },
+        { from: ['review'], to: 'expired', event: 'doc.expire' },
+        { from: ['review'], to: 'published', event: 'doc.publish' },
+      ],
+    })
+    class ExpiringReview {
+      @OnEvent('doc.submit')
+      async submit() {}
+
+      @OnEvent('doc.expire')
+      async expire() {}
+
+      @OnEvent('doc.publish')
+      async publish() {}
+    }
+    const { app, store } = await boot([ExpiringReview]);
+    await firstValueFrom(store.create());
+    const runner = new LocalDurableTestRunner<DurableWorkflowResult>({
+      handlerFunction: DurableLambdaEventHandler(app, withDurableExecution),
+    });
+    const execution = await runner.run({ payload: { urn: 'doc-1', eventId: 'start-1', initialEvent: 'doc.submit' } });
+    expect(execution.getResult()).toEqual({ urn: 'doc-1', status: 'completed', state: 'expired' });
+  });
+
+  test('(g) golden step names: renaming a durable step breaks in-flight replays, so pin them', async () => {
+    const { app, store } = await boot([ReviewWorkflow]);
+    await firstValueFrom(store.create());
+    const runner = new LocalDurableTestRunner<DurableWorkflowResult>({
+      handlerFunction: DurableLambdaEventHandler(app, withDurableExecution),
+    });
+    const wait = runner.getOperation('idle:review:0');
+    const running = runner.run({ payload: { urn: 'doc-1', eventId: 'start-1', initialEvent: 'doc.submit' } });
+    await wait.waitForData(WaitingOperationStatus.SUBMITTED);
+    await wait.sendCallbackSuccess(JSON.stringify({ event: 'doc.publish' }));
+    const execution = await running;
+    const steps = execution.getOperations().flatMap((operation) => operation.getName() ?? []);
+    // In-flight executions replay by these names. Change one only behind a new deployment version.
+    expect(steps).toEqual([
+      'transit:doc.submit:0:0',
+      'idle:review:0',
+      'callback-event-id:0',
+      'transit:doc.publish:1:0',
+    ]);
+  });
 });
 
 describe('(h) long-lived Durable entities', () => {

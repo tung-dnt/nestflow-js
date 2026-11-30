@@ -67,8 +67,8 @@ function errorSummary(cause: unknown): NonNullable<WorkflowHistoryEntry['error']
  */
 @Injectable()
 export class OrchestratorService implements OnModuleInit {
-  /** Event-name → route lookup table, built once during `onModuleInit`. */
-  private routes = new Map<string, IWorkflowDefaultRoute>();
+  /** Event name → handlers, one per workflow name and definition version, built once during `onModuleInit`. */
+  private routes = new Map<string, IWorkflowDefaultRoute[]>();
   private readonly logger = new Logger(OrchestratorService.name);
 
   constructor(
@@ -146,11 +146,17 @@ export class OrchestratorService implements OnModuleInit {
       const owner =
         workflowModule?.getProviderByKey<OrchestratorService | undefined>(OrchestratorService)?.instance ?? this;
 
+      const version = workflowDefinition.version ?? 1;
       for (const handler of handlerStore) {
-        if (this.routes.has(handler.event)) {
+        const routes = this.routes.get(handler.event) ?? [];
+        const sameWorkflow = routes.filter((route) => route.definition.name === workflowDefinition.name);
+        if (sameWorkflow.some((route) => route.version === version)) {
           throw new Error(
-            `Duplicate workflow event handler detected for event: ${handler.event} in workflow: ${workflowDefinition.name}`,
+            `Duplicate workflow event handler detected for event: ${handler.event} in workflow: ${workflowDefinition.name} version ${version}`,
           );
+        }
+        if (sameWorkflow.some((route) => route.entityService !== entityService)) {
+          throw new Error(`Every version of workflow ${workflowDefinition.name} must use the same entity service`);
         }
         // Retrieve retry config from metadata on the handler function (not from DI container)
         const retryConfig = Reflect.getMetadata(getRetryKey(handler.name), handler.handler) as
@@ -160,9 +166,10 @@ export class OrchestratorService implements OnModuleInit {
           throw new Error(`Invalid maxAttempts for event: ${handler.event} in workflow: ${workflowDefinition.name}`);
         }
 
-        this.routes.set(handler.event, {
+        routes.push({
           handler: handler.handler,
           definition: workflowDefinition,
+          version,
           instance,
           handlerName: handler.name,
           retryConfig,
@@ -172,17 +179,36 @@ export class OrchestratorService implements OnModuleInit {
           logger,
           owner,
         });
+        this.routes.set(handler.event, routes);
       }
     }
     this.logger.log(`StateRouter initialized with ${this.routes.size} routes: `, Array.from(this.routes.keys()));
   }
 
-  /** Request persisted cancellation on subscription. */
-  requestCancellation(event: string, urn: string | number): Observable<boolean> {
+  /** The handlers of `event`, narrowed to `workflow` when the event names it. */
+  private routesFor({ event, workflow }: Pick<IWorkflowEvent, 'event' | 'workflow'>): IWorkflowDefaultRoute[] {
+    const routes = this.routes.get(event) ?? [];
+    return workflow === undefined ? routes : routes.filter((route) => route.definition.name === workflow);
+  }
+
+  /** Reject an event no workflow handles, or one several workflows handle without naming one. */
+  private assertOneWorkflow(event: string, routes: IWorkflowDefaultRoute[]): void {
+    if (routes.length === 0) throw new UnknownWorkflowEventException(event);
+    const names = new Set(routes.map((route) => route.definition.name));
+    if (names.size > 1) {
+      throw new UnknownWorkflowEventException(
+        event,
+        `Event ${event} is handled by workflows ${[...names].join(', ')}; set workflow on the event`,
+      );
+    }
+  }
+
+  /** Request persisted cancellation on subscription. Name `workflow` when several workflows handle `event`. */
+  requestCancellation(event: string, urn: string | number, workflow?: string): Observable<boolean> {
     return defer(() => {
-      const route = this.routes.get(event);
-      if (!route) throw new UnknownWorkflowEventException(event);
-      const cancellation = route.entityService.cancellation;
+      const routes = this.routesFor({ event, workflow });
+      this.assertOneWorkflow(event, routes);
+      const cancellation = routes[0]?.entityService.cancellation;
       if (!cancellation) throw new BadRequestException('Workflow cancellation is not configured');
       return cancellation.request(urn);
     });
@@ -190,9 +216,10 @@ export class OrchestratorService implements OnModuleInit {
 
   /** Execute one attempt per subscription. Direct callers do not schedule handler retries. */
   transit(params: IWorkflowEvent): Observable<TransitResult> {
-    return defer(
-      () => (this.routes.get(params.event)?.owner ?? this).traceAttempt(params, false) as Promise<TransitResult>,
-    );
+    return defer(() => {
+      const routes = this.routesFor(params);
+      return (routes[0]?.owner ?? this).traceAttempt(params, routes, false) as Promise<TransitResult>;
+    });
   }
 
   /**
@@ -201,20 +228,27 @@ export class OrchestratorService implements OnModuleInit {
    * `eventId` with `attempt + 1` after `delayMs`. The last attempt commits the failed state.
    */
   transitAttempt(params: IWorkflowEvent): Observable<TransitResult | RetryRequest> {
-    return defer(() => (this.routes.get(params.event)?.owner ?? this).traceAttempt(params, true));
+    return defer(() => {
+      const routes = this.routesFor(params);
+      return (routes[0]?.owner ?? this).traceAttempt(params, routes, true);
+    });
   }
 
-  private async traceAttempt(params: IWorkflowEvent, retries: boolean): Promise<TransitResult | RetryRequest> {
-    const route = this.routes.get(params.event);
+  private async traceAttempt(
+    params: IWorkflowEvent,
+    routes: IWorkflowDefaultRoute[],
+    retries: boolean,
+  ): Promise<TransitResult | RetryRequest> {
+    const route = routes[0];
     const telemetry = this.telemetry;
-    if (!telemetry) return this.executeAttempt(params, retries, route);
+    if (!telemetry) return this.executeAttempt(params, retries, routes);
 
     const context = route && { workflow: route.definition.name, event: params.event, attempt: params.attempt };
     const startedAtMs = Date.now();
     const start = performance.now();
     let outcome: TransitionTrace['outcome'] = 'error';
     try {
-      const result = await this.executeAttempt(params, retries, route, context);
+      const result = await this.executeAttempt(params, retries, routes, context);
       outcome = result.status;
       if (context && outcome === 'retry') {
         this.sendTelemetry(() => telemetry.log({ ...context, kind: 'retry_requested' }));
@@ -261,7 +295,7 @@ export class OrchestratorService implements OnModuleInit {
   private async executeAttempt(
     params: IWorkflowEvent,
     retries: boolean,
-    route: IWorkflowDefaultRoute | undefined,
+    routes: IWorkflowDefaultRoute[],
     context?: TransitionTelemetryContext,
   ): Promise<TransitResult | RetryRequest> {
     const { urn, payload, event, eventId } = params;
@@ -269,12 +303,8 @@ export class OrchestratorService implements OnModuleInit {
       throw new BadRequestException('A stable workflow eventId is required');
     }
 
-    if (!route) throw new UnknownWorkflowEventException(event);
-    const { definition, instance, defaultHandler, entityService, handlerName, handler, logger, retryConfig } = route;
-    const canRetry = retries && retryConfig !== undefined && params.attempt + 1 < retryConfig.maxAttempts;
-    const router = this.routerHelperFactory.create(event, entityService, definition);
-    logger.log(`Handling workflow event ${event}`, { urn, eventId, handler: handlerName });
-
+    this.assertOneWorkflow(event, routes);
+    const { entityService } = routes[0] as IWorkflowDefaultRoute;
     const claim = await firstValueFrom(entityService.claimTransition(urn, eventId));
     if (claim.kind === 'missing') throw new EntityNotFoundException(urn);
     if (claim.kind === 'cancelled') throw new WorkflowCancelledException();
@@ -282,6 +312,22 @@ export class OrchestratorService implements OnModuleInit {
       if (context) this.sendTelemetry(() => this.telemetry?.log({ ...context, kind: 'claim_busy' }));
       throw new EntityBusyException(urn);
     }
+
+    // An entity stays on the definition version it was created with; the app stamps it at create().
+    const version = entityService.version?.(claim.kind === 'completed' ? claim.receipt.entity : claim.entity) ?? 1;
+    const route = routes.find((candidate) => candidate.version === version);
+    if (!route) {
+      if (claim.kind === 'acquired') await firstValueFrom(claim.release(), { defaultValue: undefined });
+      const name = routes[0]?.definition.name;
+      throw new UnknownWorkflowEventException(
+        event,
+        `Workflow ${name} version ${version} does not handle event ${event}`,
+      );
+    }
+    const { definition, instance, defaultHandler, handlerName, handler, logger, retryConfig } = route;
+    const canRetry = retries && retryConfig !== undefined && params.attempt + 1 < retryConfig.maxAttempts;
+    const router = this.routerHelperFactory.create(event, entityService, definition);
+    logger.log(`Handling workflow event ${event}`, { urn, eventId, handler: handlerName, version });
 
     let receipt: TransitionReceipt<unknown>;
     if (claim.kind === 'completed') {
@@ -464,6 +510,7 @@ export class OrchestratorService implements OnModuleInit {
       status: 'continued',
       nextEvent: {
         event: nextEvent,
+        workflow: definition.name,
         urn,
         eventId: createHash('sha256')
           .update(JSON.stringify(['nestflow:continue', eventId, nextEvent]))
@@ -492,7 +539,14 @@ export class OrchestratorService implements OnModuleInit {
       status: 'idle',
       state,
       timeout,
-      timeoutEvent: { event: onTimeout, urn, eventId: timeoutEventId, attempt: 0, timeoutOf: state },
+      timeoutEvent: {
+        event: onTimeout,
+        workflow: definition.name,
+        urn,
+        eventId: timeoutEventId,
+        attempt: 0,
+        timeoutOf: state,
+      },
     };
   }
 }

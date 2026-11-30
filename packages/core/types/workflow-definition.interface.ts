@@ -44,6 +44,11 @@ export type IdleStateEntry<State, Event = string> = State | { state: State; time
 export interface IWorkflowDefinition<T, Event, State> {
   /** Human-readable workflow name (used in logs). */
   name: string;
+  /**
+   * Definition version, default `1`. Register several classes with one `name` to keep in-flight entities
+   * on the version they started with: the entity service's `version(entity)` picks the route.
+   */
+  version?: number;
   /** Categorised states that drive the orchestrator's routing behaviour. */
   states: {
     /** Terminal states — reaching one ends the workflow. */
@@ -82,6 +87,7 @@ export interface IWorkflowDefinition<T, Event, State> {
 export interface IWorkflowDefaultRoute {
   instance: object;
   definition: IWorkflowDefinition<unknown, string, string | number>;
+  version: number;
   handlerName: string;
   handler: (...payload: unknown[]) => Promise<unknown>;
   defaultHandler?: TDefaultHandler<unknown>;
