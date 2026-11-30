@@ -136,9 +136,9 @@ describe('Workflow transition regressions', () => {
       const attempt = orchestrator.transit(event);
       expect((await firstValueFrom(store.load(event.urn)))?.state).toBe('pending');
       expect(effects).toBe(0);
-      expect(await firstValueFrom(attempt)).toEqual({ status: 'final', state: 'done' });
+      expect(await firstValueFrom(attempt)).toEqual({ status: 'final', state: 'done', output: 1 });
       expect((await firstValueFrom(store.load(event.urn)))?.state).toBe('done');
-      expect(await firstValueFrom(attempt)).toEqual({ status: 'final', state: 'done' });
+      expect(await firstValueFrom(attempt)).toEqual({ status: 'final', state: 'done', output: 1 });
       expect(effects).toBe(1);
     });
 
@@ -361,6 +361,7 @@ describe('Workflow transition regressions', () => {
       await expect(firstValueFrom(replay.orchestrator.transit(result.nextEvent))).resolves.toEqual({
         status: 'final',
         state: 'done',
+        output,
       });
       expect(await firstValueFrom(replay.orchestrator.transit({ ...event }))).toEqual(result);
       expect(effects).toBe(2);

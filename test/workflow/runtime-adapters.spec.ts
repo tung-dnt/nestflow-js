@@ -288,6 +288,7 @@ describe('Workflow runtime adapters', () => {
       status,
       state: 'review',
       timeout: waitTimeout,
+      output: submit.payload,
     });
     expect((await firstValueFrom(store.load(submit.urn)))?.state).toBe('review');
     expect(finished).toEqual([]);

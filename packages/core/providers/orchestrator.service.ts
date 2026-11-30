@@ -369,20 +369,28 @@ export class OrchestratorService implements OnModuleInit {
     const { entity, completion } = receipt;
     const state = entityService.status(entity);
     if (completion.kind === 'exhausted') throw new RetryExhaustedException(event);
+    const output =
+      completion.kind === 'applied' && completion.output !== undefined ? { output: completion.output } : {};
     if (completion.kind === 'unretriable' || definition.states.finals.includes(state)) {
-      return { status: 'final', state };
+      return { status: 'final', state, ...output };
     }
     if (entityService.cancellation && (await firstValueFrom(entityService.cancellation.isRequested(urn)))) {
       throw new WorkflowCancelledException();
     }
     if (router.isInIdleStatus(entity)) {
-      return { status: 'idle', state, timeout: router.getIdleTimeout(state) ?? definition.defaultCallbackTimeout };
+      return {
+        status: 'idle',
+        state,
+        timeout: router.getIdleTimeout(state) ?? definition.defaultCallbackTimeout,
+        ...output,
+      };
     }
 
     const { transition: nextTransition } = router.findValidTransition(entity, completion.output, {
       skipEventCheck: true,
     });
-    if (!nextTransition) return { status: 'no_transition', state, timeout: definition.defaultCallbackTimeout };
+    if (!nextTransition)
+      return { status: 'no_transition', state, timeout: definition.defaultCallbackTimeout, ...output };
 
     const nextEvent = Array.isArray(nextTransition.event) ? nextTransition.event[0] : nextTransition.event;
     return {

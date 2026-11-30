@@ -17,10 +17,11 @@ import type { WorkflowHistoryEntry } from './workflow-history.interface';
  * Adapters consume this via `BaseWorkflowAdapter` handler methods or a
  * manual `switch` on `result.status`. `history` is the committed entry when a
  * `WORKFLOW_HISTORY` provider is registered, so checkpointing adapters store it.
+ * `output` is the committed handler's return value; a receipt replay returns the same value.
  */
 export type TransitResult = (
-  | { status: 'final'; state: string | number }
-  | { status: 'idle'; state: string | number; timeout?: Duration }
+  | { status: 'final'; state: string | number; output?: unknown }
+  | { status: 'idle'; state: string | number; timeout?: Duration; output?: unknown }
   | { status: 'continued'; nextEvent: IWorkflowEvent }
-  | { status: 'no_transition'; state: string | number; timeout?: Duration }
+  | { status: 'no_transition'; state: string | number; timeout?: Duration; output?: unknown }
 ) & { history?: WorkflowHistoryEntry };
