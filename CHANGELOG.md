@@ -1,3 +1,15 @@
+## v0.5.4
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.3...v0.5.4)
+
+### 📖 Documentation
+
+- Add plugin pages for the broker adapters and payload validators ([23a15cb](https://github.com/tung-dnt/nestflow-js/commit/23a15cb))
+
+### ❤️ Contributors
+
+- Tung-dnt <tungdnt779901@gmail.com>
+
 ## v0.5.3
 
 [compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.2...v0.5.3)
