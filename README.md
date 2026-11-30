@@ -19,7 +19,7 @@ Define business state and transitions. Keep your entities in a storage backend t
 
 ## Installation
 
-This version requires NestJS 12 and Node.js 22.12 or later. See the [NestJS 12 migration guide](https://docs.nestjs.com/migration-guide).
+This version requires NestJS 12 and Node.js 26 or later. See the [NestJS 12 migration guide](https://docs.nestjs.com/migration-guide).
 
 ```bash
 pnpm add nestflow-js @nestjs/common@12 @nestjs/core@12 reflect-metadata@^0.2.0 rxjs@^7.8.0

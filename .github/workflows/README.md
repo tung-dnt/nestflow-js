@@ -28,7 +28,7 @@ Both jobs use `pnpm --dir docs build` and upload `docs/out` to GitHub Pages.
 
 ## Toolchain
 
-All jobs that install dependencies use Node.js 24 and the pnpm version in the
+All jobs that install dependencies use Node.js 26 and the pnpm version in the
 root `package.json` `packageManager` field. They run
 `pnpm install --frozen-lockfile` at the workspace root.
 

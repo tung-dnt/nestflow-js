@@ -67,16 +67,3 @@ jobs:
           name: build-output
           path: dist/
           retention-days: 7
-
-  # vite-plus needs Node 22.18, so this is the oldest version the test tooling can run.
-  test-oldest-node:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22.18'
-          cache: 'pnpm'
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm test

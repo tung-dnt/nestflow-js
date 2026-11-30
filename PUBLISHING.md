@@ -15,7 +15,7 @@ pnpm verify:package
 pnpm verify:lambda
 ```
 
-The package ships `dist/`, `README.md`, and `LICENSE`. The `core`, `adapter`, and `exception` subpaths include ESM output and TypeScript declarations. The published library supports Node.js 22.12 or later with NestJS 12.
+The package ships `dist/`, `README.md`, and `LICENSE`. The `core`, `adapter`, and `exception` subpaths include ESM output and TypeScript declarations. The published library supports Node.js 26 or later with NestJS 12.
 
 The workspace under `packages/validator/joi` publishes as `@nestflow-js/validator-joi` with the core release version. Zod, Valibot, and ArkType need no package: `standardSchemaPayloadValidator` in `nestflow-js/core` validates them. `pnpm verify:package` packs both packages and tests their public imports.
 

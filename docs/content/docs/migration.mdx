@@ -3,6 +3,10 @@ title: Upgrading
 description: Breaking changes and new features in each nestflow-js release.
 ---
 
+## Upgrading to 0.4
+
+- Breaking: require Node.js 26 or later. Earlier versions are no longer tested.
+
 ## Upgrading to 0.3
 
 - Breaking: remove the `@nestflow-js/validator-zod`, `@nestflow-js/validator-valibot` and `@nestflow-js/validator-arktype` packages. Use `standardSchemaPayloadValidator` from `nestflow-js/core` for those schemas. Only `@nestflow-js/validator-joi` still ships.
