@@ -5,7 +5,7 @@ type WorkflowRow<T> = {
   entity: T;
   owner?: symbol;
   cancelled?: true;
-  receipts: Map<string, TransitionReceipt<T>>;
+  receipts: Map<string, { receipt: TransitionReceipt<T>; committedAtMs: number }>;
 };
 
 /** Single-process storage for structured-cloneable entities and transition receipts. */
@@ -69,7 +69,7 @@ export abstract class InMemoryWorkflowEntity<
     if (!row) return { kind: 'missing' };
     if (row.cancelled) return { kind: 'cancelled' };
     const completed = row.receipts.get(eventId);
-    if (completed) return { kind: 'completed', receipt: structuredClone(completed) };
+    if (completed) return { kind: 'completed', receipt: structuredClone(completed.receipt) };
     if (row.owner !== undefined) return { kind: 'busy' };
 
     const entity = structuredClone(row.entity);
@@ -90,7 +90,7 @@ export abstract class InMemoryWorkflowEntity<
             throw new Error(`Transition claim no longer owns entity ${urn}`);
           }
           row.entity = snapshot.entity;
-          row.receipts.set(eventId, snapshot);
+          row.receipts.set(eventId, { receipt: snapshot, committedAtMs: Date.now() });
           row.owner = undefined;
           return of(receipt);
         }),
@@ -108,6 +108,20 @@ export abstract class InMemoryWorkflowEntity<
           return of(undefined);
         }),
     };
+  }
+
+  /**
+   * Delete receipts committed before `committedBeforeMs` and return how many went. A redelivery of a pruned
+   * event runs the transition check again, so keep receipts longer than any redelivery or replay can arrive.
+   */
+  pruneReceipts(committedBeforeMs: number): number {
+    let pruned = 0;
+    for (const { receipts } of this.rows.values()) {
+      for (const [eventId, { committedAtMs }] of receipts) {
+        if (committedAtMs < committedBeforeMs && receipts.delete(eventId)) pruned++;
+      }
+    }
+    return pruned;
   }
 
   protected clear(): void {

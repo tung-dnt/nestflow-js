@@ -59,3 +59,16 @@ export interface WorkflowExecution {
   /** Renew the claim's lease and check for cancellation. Throws the abort reason once aborted. */
   heartbeat(): Promise<void>;
 }
+
+/**
+ * Encodes handler outputs and history payloads before the entity service stores them, and decodes outputs
+ * read back from receipts. Use it to encrypt personal data at rest or to move large values to object storage.
+ * `decode(encode(value))` must equal `value`.
+ */
+export interface PayloadCodec {
+  encode(value: unknown): unknown | Promise<unknown>;
+  decode(stored: unknown): unknown | Promise<unknown>;
+}
+
+/** Injection token for an optional {@link PayloadCodec}; register it in `WorkflowModule.register({ providers })`. */
+export const WORKFLOW_PAYLOAD_CODEC = Symbol('WORKFLOW_PAYLOAD_CODEC');

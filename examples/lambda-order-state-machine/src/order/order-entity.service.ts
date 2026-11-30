@@ -13,6 +13,9 @@ import { type Order, OrderEntity, OrderState, OrderTable } from '../dynamodb/ord
 const tableName = OrderTable.getName();
 const orderParser = OrderEntity.build(EntityParser);
 const receiptPrefix = 'transition#';
+// A redelivery or replay older than this repeats the transition check instead of replaying its receipt.
+// Keep it above the longest durable execution and broker redelivery window.
+const receiptRetentionSeconds = 30 * 24 * 60 * 60;
 // Handlers that can run longer than this call `heartbeat()` from `@Execution()` to renew the lease.
 const leaseMs = 60_000;
 const orderAvailable = 'attribute_exists(#status) AND (attribute_not_exists(leaseExpiresAt) OR leaseExpiresAt <= :now)';
@@ -207,6 +210,7 @@ export class OrderEntityService implements IWorkflowEntity<Order, OrderState> {
                             kind: completion.kind,
                             outputJson,
                             historyJson,
+                            expiresAt: Math.floor(commitTime / 1000) + receiptRetentionSeconds,
                           },
                           ConditionExpression: 'attribute_not_exists(id)',
                         },

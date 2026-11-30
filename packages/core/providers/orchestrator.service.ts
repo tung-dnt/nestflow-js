@@ -12,6 +12,7 @@ import {
   type IWorkflowHandler,
   type TDefaultHandler,
   RetryBackoff,
+  type PayloadCodec,
   type RetryRequest,
   type TransitResult,
   type TransitionCompletion,
@@ -40,6 +41,8 @@ import {
   type WorkflowTelemetry,
 } from '../types/workflow-telemetry.interface';
 import { WORKFLOW_HISTORY, type WorkflowHistory, type WorkflowHistoryEntry } from '../types/workflow-history.interface';
+// Imported from its module, not the barrel: decorator metadata reads the token while the barrel is still loading.
+import { WORKFLOW_PAYLOAD_CODEC } from '../types/shared.type';
 import { StateRouterHelperFactory } from './router.factory';
 import type { RouterService } from './router.service';
 
@@ -76,6 +79,7 @@ export class OrchestratorService implements OnModuleInit {
     private readonly routerHelperFactory: StateRouterHelperFactory,
     @Optional() @Inject(WORKFLOW_TELEMETRY) private readonly telemetry?: WorkflowTelemetry,
     @Optional() @Inject(WORKFLOW_HISTORY) private readonly history?: WorkflowHistory,
+    @Optional() @Inject(WORKFLOW_PAYLOAD_CODEC) private readonly codec?: PayloadCodec,
   ) {}
 
   onModuleInit() {
@@ -424,10 +428,15 @@ export class OrchestratorService implements OnModuleInit {
           attempt: params.attempt,
           committedAtMs: Date.now(),
           ...(handlerFailure && { error: errorSummary(handlerFailure.cause) }),
-          ...(definition.history?.payload && { payload }),
+          ...(definition.history?.payload && { payload: this.codec ? await this.codec.encode(payload) : payload }),
         };
+        // Receipts and history hold only encoded payloads; the store never sees plaintext.
+        const stored: TransitionCompletion =
+          this.codec && completion.kind === 'applied' && completion.output !== undefined
+            ? { kind: 'applied', output: await this.codec.encode(completion.output) }
+            : completion;
         try {
-          receipt = await firstValueFrom(claim.commit(targetState, completion, history));
+          receipt = await firstValueFrom(claim.commit(targetState, stored, history));
           committed = true;
         } catch (error) {
           if (context) this.sendTelemetry(() => this.telemetry?.log({ ...context, kind: 'commit_unconfirmed' }));
@@ -469,6 +478,10 @@ export class OrchestratorService implements OnModuleInit {
       }
     }
 
+    const { completion } = receipt;
+    if (this.codec && completion.kind === 'applied' && completion.output !== undefined) {
+      receipt = { ...receipt, completion: { kind: 'applied', output: await this.codec.decode(completion.output) } };
+    }
     const result = await this.resolveReceipt({ event, eventId, urn }, route, receipt, router);
     return receipt.history ? { ...result, history: receipt.history } : result;
   }

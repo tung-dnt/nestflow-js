@@ -26,9 +26,14 @@ import {
   WithRetry,
   Workflow,
   WorkflowModule,
+  WORKFLOW_HISTORY,
+  WORKFLOW_PAYLOAD_CODEC,
   type IWorkflowEvent,
+  type PayloadCodec,
   type TransitionClaim,
+  type TransitionReceipt,
   type WorkflowExecution,
+  type WorkflowHistory,
 } from '@/core';
 import {
   HandlerTimeoutException,
@@ -789,6 +794,80 @@ describe('(h) long-lived Durable entities', () => {
 });
 
 describe('(i)/(j) receipts at rest', () => {
-  test.todo('receipts and history payloads pass through a configured PayloadCodec');
-  test.todo('receipts older than the retention window are removable without breaking dedup inside it');
+  @Workflow<Doc, string, string>({
+    name: 'IntakeWorkflow',
+    entityService: docs,
+    states: { finals: ['triaged'], idles: [], failed: 'failed' },
+    transitions: [{ from: ['draft'], to: 'triaged', event: 'doc.triage' }],
+    history: { payload: true },
+  })
+  class IntakeWorkflow {
+    triages = 0;
+
+    @OnEvent('doc.triage')
+    async triage() {
+      this.triages++;
+      return { nhsNumber: '943 476 5919' };
+    }
+  }
+
+  const codec: PayloadCodec = {
+    encode: async (value) => `enc:${Buffer.from(JSON.stringify(value)).toString('base64')}`,
+    decode: async (stored) => JSON.parse(Buffer.from(String(stored).slice(4), 'base64').toString()),
+  };
+  const history: WorkflowHistory = { list: () => of({ entries: [] }) };
+
+  class RecordingStore extends DocStore {
+    readonly stored: TransitionReceipt<Doc>[] = [];
+
+    override claimTransition(urn: string | number, eventId: string): Observable<TransitionClaim<Doc, string>> {
+      return super.claimTransition(urn, eventId).pipe(
+        map((claim) =>
+          claim.kind !== 'acquired'
+            ? claim
+            : {
+                ...claim,
+                commit: (state, completion, entry) =>
+                  claim.commit(state, completion, entry).pipe(map((receipt) => (this.stored.push(receipt), receipt))),
+              },
+        ),
+      );
+    }
+  }
+
+  test('the store receives only encoded outputs and history payloads, and callers get decoded values', async () => {
+    const store = new RecordingStore();
+    const { orchestrator } = await boot([IntakeWorkflow], store, [
+      { provide: WORKFLOW_PAYLOAD_CODEC, useValue: codec },
+      { provide: WORKFLOW_HISTORY, useValue: history },
+    ]);
+    await firstValueFrom(store.create());
+    const triage = docEvent('doc.triage', 't-1', { payload: { note: 'chest pain' } });
+    const result = await firstValueFrom(orchestrator.transit(triage));
+    expect(result).toMatchObject({ status: 'final', output: { nhsNumber: '943 476 5919' } });
+    const [receipt] = store.stored;
+    expect(JSON.stringify(receipt)).not.toContain('943 476 5919');
+    expect(JSON.stringify(receipt)).not.toContain('chest pain');
+    expect(receipt?.completion).toEqual({ kind: 'applied', output: expect.stringMatching(/^enc:/) });
+    expect(receipt?.history?.payload).toEqual(expect.stringMatching(/^enc:/));
+    await expect(firstValueFrom(orchestrator.transit(triage))).resolves.toMatchObject({
+      output: { nhsNumber: '943 476 5919' },
+    });
+  });
+
+  test('pruning receipts past the retention window keeps dedup for the recent ones', async () => {
+    const { app, orchestrator, store } = await boot([IntakeWorkflow]);
+    store.seed({ id: 'old', state: 'draft' });
+    await firstValueFrom(orchestrator.transit({ ...docEvent('doc.triage', 'old-1'), urn: 'old' }));
+    const windowStart = Date.now() + 1;
+    await sleep(2);
+    store.seed({ id: 'recent', state: 'draft' });
+    const recent = { ...docEvent('doc.triage', 'recent-1'), urn: 'recent' };
+    const committed = await firstValueFrom(orchestrator.transit(recent));
+
+    expect(store.pruneReceipts(windowStart)).toBe(1);
+    await expect(firstValueFrom(orchestrator.transit(recent))).resolves.toEqual(committed);
+    expect(app.get(IntakeWorkflow).triages).toBe(2);
+    await expect(firstValueFrom(store.claimTransition('old', 'old-1'))).resolves.toMatchObject({ kind: 'acquired' });
+  });
 });

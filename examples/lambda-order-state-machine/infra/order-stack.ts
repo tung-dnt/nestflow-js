@@ -21,6 +21,8 @@ class OrderStack extends cdk.Stack {
       partitionKey: { name: 'id', type: dynamodb.AttributeType.STRING },
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
+      // Receipts carry `expiresAt`; DynamoDB deletes them once their dedup window has passed.
+      timeToLiveAttribute: 'expiresAt',
     });
 
     // CloudWatch Log Group
@@ -54,9 +56,7 @@ class OrderStack extends cdk.Stack {
 
     // Grant durable execution checkpoint permissions
     fn.role!.addManagedPolicy(
-      iam.ManagedPolicy.fromAwsManagedPolicyName(
-        'service-role/AWSLambdaBasicDurableExecutionRolePolicy',
-      ),
+      iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSLambdaBasicDurableExecutionRolePolicy'),
     );
 
     // Version + Alias (required for durable Lambda invocation)
