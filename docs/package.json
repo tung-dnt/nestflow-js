@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@types/mdx": "^2.0.13",
-    "fumadocs-core": "^15.5.1",
+    "fumadocs-core": "^16.19.7",
     "fumadocs-mdx": "^11.6.6",
     "fumadocs-ui": "^15.5.1",
     "mermaid": "^11.13.0",
