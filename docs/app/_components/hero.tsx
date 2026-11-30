@@ -2,101 +2,88 @@
 
 import Link from 'next/link';
 import { useCallback, useState } from 'react';
+import { ArrowRightIcon, CheckIcon, CopyIcon } from './shared';
+import { WorkflowDemo } from './workflow-demo';
+
+const INSTALL_COMMAND = 'pnpm add nestflow-js';
+
+const RUNTIMES = [
+  'Node.js process',
+  'RabbitMQ',
+  'AWS Durable Lambda',
+  'Azure Service Bus',
+  'Google Cloud Pub/Sub',
+  'Your own adapter',
+];
 
 export function Hero() {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = useCallback(() => {
-    navigator.clipboard.writeText('pnpm add nestflow-js');
+    navigator.clipboard?.writeText(INSTALL_COMMAND).catch(() => {});
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   }, []);
 
   return (
-    <header className="relative overflow-hidden bg-linear-to-br from-[#1a1a2e] to-[#16213e] px-6 py-24 text-center text-white md:px-8 md:py-32">
-      {/* Radial glow overlay */}
-      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_50%_0%,rgba(224,35,78,0.15)_0%,transparent_60%)]" />
-
-      <div className="relative mx-auto max-w-3xl">
-        <h1 className="mb-4 text-4xl font-extrabold leading-tight md:text-5xl">
-          Event-driven NestJS{' '}
-          <span className="bg-linear-to-r from-[#e0234e] to-[#ff6b6b] bg-clip-text italic text-transparent">
-            State Machine
-          </span>
-        </h1>
-
-        <p className="mx-auto mb-8 max-w-xl text-lg leading-relaxed text-white/80 md:text-xl">
-          Business state management with zero dependencies, no vendor lock-in, no infrastructure constraints — just your
-          entities and their transitions.
-        </p>
-
-        {/* Install command */}
-        <button
-          onClick={handleCopy}
-          className="mb-8 inline-flex cursor-pointer items-center gap-3 rounded-lg border border-white/20 bg-white/10 px-5 py-3 font-mono text-sm text-white/90 transition-colors hover:border-white/30 hover:bg-white/15"
-          title="Click to copy"
-        >
-          <span className="text-white/50 select-none">$</span>
-          <span>
-            pnpm add <span className="text-[#ff6b6b]">nestflow-js</span>
-          </span>
-          <svg
-            className="h-4 w-4 opacity-60 transition-opacity hover:opacity-100"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-          >
-            {copied ? (
-              <path d="M20 6L9 17l-5-5" strokeLinecap="round" strokeLinejoin="round" />
-            ) : (
-              <>
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                <path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" />
-              </>
-            )}
-          </svg>
-        </button>
-
-        {/* CTA buttons */}
-        <div className="mb-6 flex flex-col items-center justify-center gap-4 sm:flex-row">
+    <div className="bg-[radial-gradient(60%_520px_at_50%_0%,rgba(139,92,246,0.22),rgba(224,35,78,0.08)_55%,transparent)]">
+      <div className="mx-auto w-full max-w-[1344px] px-5 sm:px-8 lg:px-12">
+        <div className="mx-auto max-w-[880px] pt-16 text-center md:pt-[88px]">
           <Link
-            href="/docs/introduction"
-            className="inline-flex items-center gap-2 rounded-lg border-2 border-[#e0234e] bg-[#e0234e] px-7 py-3 font-semibold text-white transition-all hover:-translate-y-0.5 hover:border-[#c5103e] hover:bg-[#c5103e]"
+            href="/docs/deployment-architecture"
+            className="inline-flex min-h-9 items-center gap-2.5 rounded-full border border-nf-border bg-nf-surface px-3.5 text-[13px] text-nf-muted no-underline transition-colors hover:border-nf-line hover:text-nf-text"
           >
-            Get Started
+            <span aria-hidden="true" className="size-2 rounded-full bg-nf-pink" />
+            Five runtime adapters
+            <ArrowRightIcon className="size-3.5" />
           </Link>
-          <a
-            href="https://github.com/tung-dnt/nestflow-js"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 rounded-lg border-2 border-white/40 bg-transparent px-7 py-3 font-semibold text-white transition-all hover:-translate-y-0.5 hover:border-white/80 hover:bg-white/10"
-          >
-            GitHub
-          </a>
+
+          <h1 className="mt-6 text-balance text-[40px] font-semibold leading-[1.04] tracking-[-0.035em] sm:text-6xl lg:text-7xl">
+            Write the workflow once. <br className="max-sm:hidden" />
+            Swap the runtime.
+          </h1>
+
+          <p className="mx-auto mt-6 max-w-[640px] text-pretty text-lg leading-relaxed text-nf-muted md:text-[19px]">
+            NestflowJS is a state machine library for NestJS. Declare states and transitions in one class, then run it
+            in a Node process, behind a message broker or on a durable Lambda. Only the adapter changes.
+          </p>
+
+          <div className="mt-9 flex flex-wrap justify-center gap-3">
+            <Link
+              href="/docs/quick-start"
+              className="inline-flex h-12 items-center gap-2 rounded-[10px] bg-nf-rose px-[22px] text-[15px] font-semibold text-white no-underline transition-colors hover:bg-nf-rose-hover"
+            >
+              Get started
+              <ArrowRightIcon className="size-4" />
+            </Link>
+            <button
+              type="button"
+              onClick={handleCopy}
+              aria-label="Copy the install command"
+              className="inline-flex h-12 cursor-pointer items-center gap-3 rounded-[10px] border border-nf-border bg-nf-surface pl-[18px] pr-4 font-mono text-sm text-nf-text transition-colors hover:border-nf-line"
+            >
+              <span className="select-none text-nf-dim">$</span>
+              {INSTALL_COMMAND}
+              {copied ? (
+                <CheckIcon className="size-4 text-nf-pink" />
+              ) : (
+                <CopyIcon className="size-4 text-nf-muted" />
+              )}
+            </button>
+          </div>
         </div>
 
-        {/* Badges */}
-        <div className="flex flex-wrap items-center justify-center gap-3">
-          <a href="https://www.npmjs.com/package/nestflow-js">
-            <img
-              className="h-6"
-              src="https://img.shields.io/npm/v/nestflow-js.svg?style=flat-square"
-              alt="npm version"
-            />
-          </a>
-          <a href="https://www.npmjs.com/package/nestflow-js">
-            <img
-              className="h-6"
-              src="https://img.shields.io/npm/dm/nestflow-js.svg?style=flat-square"
-              alt="npm downloads"
-            />
-          </a>
-          <a href="https://github.com/tung-dnt/nestflow-js/blob/main/LICENSE">
-            <img className="h-6" src="https://img.shields.io/npm/l/nestflow-js.svg?style=flat-square" alt="license" />
-          </a>
+        <WorkflowDemo />
+
+        <div className="pt-14 text-center">
+          <p className="text-[13px] text-nf-dim">The same class runs in</p>
+          <ul className="mt-4 flex flex-wrap justify-center gap-x-11 gap-y-2.5 font-medium text-[#c9c6dd]">
+            {RUNTIMES.map((runtime) => (
+              <li key={runtime}>{runtime}</li>
+            ))}
+          </ul>
         </div>
       </div>
-    </header>
+    </div>
   );
 }

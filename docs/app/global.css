@@ -6,15 +6,124 @@
   --color-fd-primary: oklch(0.55 0.22 15);
   --color-fd-ring: oklch(0.55 0.22 15);
   --color-fd-primary-foreground: oklch(1 0 0);
-
-  --hero-bg-start: #1a1a2e;
-  --hero-bg-end: #16213e;
-  --accent-red: #e0234e;
-  --accent-red-light: #ff6b6b;
-  --accent-red-dark: #c5103e;
 }
 
 .dark {
   --color-fd-primary: oklch(0.65 0.22 15);
   --color-fd-ring: oklch(0.65 0.22 15);
+}
+
+/* Landing page palette. Rose comes from the logo, violet from the old hero gradient. */
+@theme {
+  --color-nf-bg: #0c0b14;
+  --color-nf-sunken: #0f0e18;
+  --color-nf-surface: #12111c;
+  --color-nf-raised: #191829;
+  --color-nf-hairline: #1d1b2e;
+  --color-nf-border: #29273f;
+  --color-nf-border-strong: #3a3757;
+  --color-nf-line: #6a6694;
+  --color-nf-text: #f3f2f8;
+  --color-nf-soft: #d9d7e8;
+  --color-nf-muted: #a9a6c0;
+  --color-nf-dim: #8683a3;
+  --color-nf-comment: #7f7c9c;
+  --color-nf-rose: #d61f4a;
+  --color-nf-rose-hover: #c5103e;
+  --color-nf-pink: #ff6b8a;
+  --color-nf-pink-soft: #ff9db3;
+  --color-nf-violet: #a78bfa;
+  --color-nf-violet-soft: #b8a4ff;
+  --color-nf-amber: #f2b84b;
+}
+
+/*
+ * The landing page is dark in both themes. `HomeLayout` puts this class on <main>,
+ * so the navbar inside it picks up the same tokens.
+ */
+.nf-landing {
+  --color-fd-background: var(--color-nf-bg);
+  --color-fd-foreground: var(--color-nf-text);
+  --color-fd-muted: var(--color-nf-raised);
+  --color-fd-muted-foreground: var(--color-nf-muted);
+  --color-fd-popover: var(--color-nf-surface);
+  --color-fd-popover-foreground: var(--color-nf-text);
+  --color-fd-card: var(--color-nf-surface);
+  --color-fd-card-foreground: var(--color-nf-text);
+  --color-fd-border: var(--color-nf-border);
+  --color-fd-accent: var(--color-nf-raised);
+  --color-fd-accent-foreground: var(--color-nf-text);
+  --color-fd-secondary: var(--color-nf-raised);
+  --color-fd-secondary-foreground: var(--color-nf-text);
+  --color-fd-primary: var(--color-nf-pink);
+  --color-fd-ring: var(--color-nf-pink);
+
+  background-color: var(--color-nf-bg);
+  color: var(--color-nf-text);
+}
+
+.nf-landing :focus-visible {
+  outline: 2px solid var(--color-nf-pink);
+  outline-offset: 3px;
+}
+
+/* Events flowing down the adapter diagram. */
+.nf-flow {
+  background-image: repeating-linear-gradient(180deg, var(--color-nf-pink) 0 6px, transparent 6px 12px);
+  animation: nf-march 0.6s linear infinite;
+}
+
+/* The adapter block drops in when another runtime is picked. */
+.nf-swap {
+  animation: nf-swap 0.4s ease;
+}
+
+/* Halo around a state that is waiting for an outside event. */
+.nf-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: nf-halo 1.8s ease-out infinite;
+}
+
+.nf-pulse {
+  animation: nf-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes nf-march {
+  to {
+    background-position: 0 12px;
+  }
+}
+
+@keyframes nf-swap {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes nf-halo {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.1, 1.45);
+  }
+}
+
+@keyframes nf-pulse {
+  50% {
+    box-shadow: 0 0 0 10px rgb(255 107 138 / 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nf-landing *,
+  .nf-landing *::before,
+  .nf-landing *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }
