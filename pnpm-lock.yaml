@@ -400,29 +400,11 @@ importers:
         specifier: ^10.4.0
         version: 10.8.1
 
-  packages/validator/arktype:
-    dependencies:
-      arktype:
-        specifier: ^2.0.0
-        version: 2.2.10
-
   packages/validator/joi:
     dependencies:
       joi:
         specifier: ^18.0.0
         version: 18.3.2
-
-  packages/validator/valibot:
-    dependencies:
-      valibot:
-        specifier: ^1.0.0
-        version: 1.5.0(typescript@5.9.3)
-
-  packages/validator/zod:
-    dependencies:
-      zod:
-        specifier: ^4.0.0
-        version: 4.6.7
 
 packages:
 

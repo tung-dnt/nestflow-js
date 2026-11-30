@@ -44,19 +44,16 @@ try {
       `
     import assert from 'node:assert/strict';
     import { NestFactory } from '@nestjs/core';
-    import { OrchestratorService, WorkflowModule } from 'nestflow-js/core';
-    import { zodPayloadValidator } from '@nestflow-js/validator-zod';
-    import { valibotPayloadValidator } from '@nestflow-js/validator-valibot';
-    import { arkTypePayloadValidator } from '@nestflow-js/validator-arktype';
+    import { OrchestratorService, WorkflowModule, standardSchemaPayloadValidator } from 'nestflow-js/core';
     import { joiPayloadValidator } from '@nestflow-js/validator-joi';
     import { z } from 'zod';
     import * as v from 'valibot';
     import { type } from 'arktype';
     import Joi from 'joi';
 
-    assert.equal(await zodPayloadValidator(z.coerce.number(), '42'), 42);
-    assert.equal(await valibotPayloadValidator(v.pipe(v.string(), v.toNumber()), '42'), 42);
-    assert.equal(await arkTypePayloadValidator(type('string.numeric.parse'), '42'), 42);
+    assert.equal(await standardSchemaPayloadValidator(z.coerce.number(), '42'), 42);
+    assert.equal(await standardSchemaPayloadValidator(v.pipe(v.string(), v.toNumber()), '42'), 42);
+    assert.equal(await standardSchemaPayloadValidator(type('string.numeric.parse'), '42'), 42);
     assert.equal(await joiPayloadValidator(Joi.number(), '42'), 42);
 
     for (const specifier of process.argv.slice(1)) await import(specifier);
@@ -70,7 +67,7 @@ try {
     ],
     { cwd: consumer, stdio: 'inherit' },
   );
-  console.log('Packed core and all four npm validator plugins loaded and validated; Nest DI bootstrapped.');
+  console.log('Packed core and the Joi validator plugin loaded and validated; Nest DI bootstrapped.');
 } finally {
   rmSync(consumer, { recursive: true, force: true });
 }

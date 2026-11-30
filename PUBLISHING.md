@@ -17,12 +17,12 @@ pnpm verify:lambda
 
 The package ships `dist/`, `README.md`, and `LICENSE`. The `core`, `adapter`, and `exception` subpaths include ESM output and TypeScript declarations. The published library supports Node.js 22.12 or later with NestJS 12.
 
-The four workspaces under `packages/validator/` publish as `@nestflow-js/validator-zod`, `@nestflow-js/validator-valibot`, `@nestflow-js/validator-arktype`, and `@nestflow-js/validator-joi`. They share the core release version. `pnpm verify:package` packs each one and tests its public import with the corresponding schema library.
+The workspace under `packages/validator/joi` publishes as `@nestflow-js/validator-joi` with the core release version. Zod, Valibot, and ArkType need no package: `standardSchemaPayloadValidator` in `nestflow-js/core` validates them. `pnpm verify:package` packs both packages and tests their public imports.
 
-Before the first release, create or claim the `@nestflow-js` npm organization. Give the workflow's `NPM_TOKEN` permission to create and publish public packages in that scope as well as publish `nestflow-js`. A token restricted to the existing unscoped package cannot publish the validators.
+Before the first release, create or claim the `@nestflow-js` npm organization. Give the workflow's `NPM_TOKEN` permission to create and publish public packages in that scope as well as publish `nestflow-js`. A token restricted to the existing unscoped package cannot publish the validator.
 
 ## Verify publication
 
-The workflow bumps all five manifests, verifies the tarballs, pushes the release tag, publishes the packages, then creates the GitHub release. Check the workflow run and the version of each package on npm. Publication is not atomic: if a publish fails, inspect the registry and publish only missing packages from the same release tag.
+The workflow bumps both manifests, verifies the tarballs, pushes the release tag, publishes the packages, then creates the GitHub release. Check the workflow run and the version of each package on npm. Publication is not atomic: if a publish fails, inspect the registry and publish only missing packages from the same release tag.
 
 To install the published version in a NestJS project, follow the [installation instructions](README.md#installation).

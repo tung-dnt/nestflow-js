@@ -39,7 +39,7 @@ nestflow-js/
 ├── packages/               # Library source
 │   ├── core/              # Core workflow module
 │   ├── adapter/           # Runtime adapters
-│   ├── validator/         # Independently installable npm plugins, one workspace per schema library
+│   ├── validator/         # Joi payload validator, published as an npm plugin
 │   └── exception/         # Custom exceptions
 ├── test/                   # Test files
 ├── examples/              # Example implementations
@@ -132,7 +132,6 @@ Types:
    - Provide a clear description of changes
    - Reference any related issues
    - Include examples if applicable
-   - Update CHANGELOG.md
 
 4. **Review Process**
    - Address review comments
@@ -143,7 +142,7 @@ Types:
 
 ### Building
 
-Run Vite+ Pack to build the library and all four validator packages, including their TypeScript declarations:
+Run Vite+ Pack to build the library and the Joi validator package, including their TypeScript declarations:
 
 ```bash
 pnpm build
@@ -181,10 +180,9 @@ When adding a new module:
 1. Create the module directory under `packages/`
 2. Add an `index.ts` file with exports
 3. Update `package.json` exports field
-4. Update `package.json` typesVersions
-5. Add documentation in `docs/`
-6. Add tests in `test/`
-7. Add examples in `examples/`
+4. Add documentation in `docs/`
+5. Add tests in `test/`
+6. Add examples in `examples/`
 
 Example:
 
@@ -196,11 +194,6 @@ Example:
       "types": "./dist/your-module/index.d.ts",
       "import": "./dist/your-module/index.js",
       "default": "./dist/your-module/index.js"
-    }
-  },
-  "typesVersions": {
-    "*": {
-      "your-module": ["./dist/your-module/index.d.ts"]
     }
   }
 }
