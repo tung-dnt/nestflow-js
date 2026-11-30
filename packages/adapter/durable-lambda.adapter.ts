@@ -42,6 +42,19 @@ export type WithDurableExecution<WrappedHandler = DurableWorkflowHandler> = (
   handler: DurableWorkflowHandler,
 ) => WrappedHandler;
 
+/** A durable wait the app must be able to resume: send the next event to `callbackId`. */
+export interface DurableCallbackRegistration {
+  urn: string | number;
+  state: string | number;
+  callbackId: string;
+  kind: 'idle' | 'no_transition';
+}
+
+export interface DurableLambdaEventHandlerOptions {
+  /** Persist or publish each callback ID so the app can resume the entity. Runs at least once per wait. */
+  onCallback?: (registration: DurableCallbackRegistration) => Promise<void>;
+}
+
 const DEFAULT_CALLBACK_TIMEOUT = { hours: 24 };
 const NO_STEP_RETRY = { retryStrategy: () => ({ shouldRetry: false }) };
 
@@ -71,6 +84,13 @@ function parseCallbackResult(raw: unknown): { event: string; payload?: unknown }
 }
 
 class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, DurableWorkflowResult> {
+  constructor(
+    orchestrator: OrchestratorService,
+    private readonly options: DurableLambdaEventHandlerOptions,
+  ) {
+    super(orchestrator);
+  }
+
   async run(event: DurableWorkflowEvent, ctx: IDurableContext): Promise<DurableWorkflowResult> {
     if (typeof event.eventId !== 'string' || !event.eventId.trim()) {
       throw new BadRequestException('A stable workflow eventId is required');
@@ -130,26 +150,13 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
     return { urn: event.urn, status: 'completed', state: result.state };
   }
 
-  protected async onIdle(
+  protected onIdle(
     result: Extract<TransitResult, { status: 'idle' }>,
     event: IWorkflowEvent,
     iteration: number,
     ctx: IDurableContext,
   ): Promise<IWorkflowEvent> {
-    const timeout = result.timeout ?? DEFAULT_CALLBACK_TIMEOUT;
-    const raw = await ctx.waitForCallback<string>(
-      `idle:${result.state}:${iteration}`,
-      async (callbackId: string) => {
-        ctx.logger.info(`Waiting for callback at idle state ${result.state}`, { callbackId });
-      },
-      { timeout },
-    );
-    return {
-      ...parseCallbackResult(raw),
-      urn: event.urn,
-      eventId: await ctx.step(`callback-event-id:${iteration}`, async () => randomUUID(), NO_STEP_RETRY),
-      attempt: 0,
-    };
+    return this.waitForEvent(`idle:${result.state}:${iteration}`, 'idle', result, event, iteration, ctx);
   }
 
   protected async onContinued(
@@ -160,19 +167,31 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
     return ctx.step(`${result.nextEvent.event}:${iteration}`, async () => result.nextEvent);
   }
 
-  protected async onNoTransition(
+  protected onNoTransition(
     result: Extract<TransitResult, { status: 'no_transition' }>,
     event: IWorkflowEvent,
     iteration: number,
     ctx: IDurableContext,
   ): Promise<IWorkflowEvent> {
-    const timeout = result.timeout ?? DEFAULT_CALLBACK_TIMEOUT;
+    return this.waitForEvent(`awaiting:${result.state}:${iteration}`, 'no_transition', result, event, iteration, ctx);
+  }
+
+  private async waitForEvent(
+    name: string,
+    kind: DurableCallbackRegistration['kind'],
+    result: Extract<TransitResult, { status: 'idle' | 'no_transition' }>,
+    event: IWorkflowEvent,
+    iteration: number,
+    ctx: IDurableContext,
+  ): Promise<IWorkflowEvent> {
+    const { state } = result;
     const raw = await ctx.waitForCallback<string>(
-      `awaiting:${result.state}:${iteration}`,
+      name,
       async (callbackId: string) => {
-        ctx.logger.info(`No auto-transition from ${result.state}, waiting for explicit event`, { callbackId });
+        ctx.logger.info(`Waiting for an external event at ${kind} state ${state}`, { callbackId });
+        await this.options.onCallback?.({ urn: event.urn, state, callbackId, kind });
       },
-      { timeout },
+      { timeout: result.timeout ?? DEFAULT_CALLBACK_TIMEOUT },
     );
     return {
       ...parseCallbackResult(raw),
@@ -189,13 +208,15 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
  *
  * @param app - NestJS application context
  * @param withDurableExecution - The `withDurableExecution` function from `@aws/durable-execution-sdk-js`
+ * @param options - Hooks such as `onCallback`, which receives each wait's callback ID
  */
 export const DurableLambdaEventHandler = <WrappedHandler>(
   app: INestApplicationContext,
   withDurableExecution: WithDurableExecution<WrappedHandler>,
+  options: DurableLambdaEventHandlerOptions = {},
 ): WrappedHandler => {
   const orchestrator = app.get(OrchestratorService);
-  const adapter = new DurableLambdaWorkflowAdapter(orchestrator);
+  const adapter = new DurableLambdaWorkflowAdapter(orchestrator, options);
 
   return withDurableExecution(async (event: DurableWorkflowEvent, ctx: IDurableContext) => {
     return adapter.run(event, ctx);

@@ -3,7 +3,14 @@
  * Tests with bodies assert shipped behaviour.
  * `test.todo` marks gaps with no API yet; write the body alongside the feature.
  */
-import { createGcpPubSubAdapter, createRabbitMQAdapter, InMemoryWorkflowEntity, type RabbitMQChannel } from '@/adapter';
+import {
+  createGcpPubSubAdapter,
+  createRabbitMQAdapter,
+  DurableLambdaEventHandler,
+  InMemoryWorkflowEntity,
+  type RabbitMQChannel,
+} from '@/adapter';
+import { MockDurableContext, mockWithDurableExecution } from '../e2e/fixtures/mock-durable-context';
 import {
   Entity,
   OnEvent,
@@ -84,11 +91,45 @@ async function boot(workflows: Provider[], store = new DocStore(), providers: Pr
   }).compile();
   apps.push(app);
   await app.init();
-  return { orchestrator: app.get(OrchestratorService), store };
+  return { app, orchestrator: app.get(OrchestratorService), store };
 }
 
 function docEvent(event: string, eventId = `${event}-1`, extra: Partial<IWorkflowEvent> = {}): IWorkflowEvent {
   return { event, urn: 'doc-1', eventId, attempt: 0, payload: {}, ...extra };
+}
+
+@Workflow<Doc, string, string>({
+  name: 'ReviewWorkflow',
+  entityService: docs,
+  states: { finals: ['published'], idles: ['review'], failed: 'failed' },
+  transitions: [
+    { from: ['draft'], to: 'review', event: 'doc.submit' },
+    { from: ['draft'], to: 'checked', event: 'doc.check' },
+    { from: ['review'], to: 'published', event: 'doc.publish' },
+    {
+      from: ['checked'],
+      to: 'published',
+      event: 'doc.publish',
+      conditions: [(_doc, payload) => (payload as { approved?: boolean } | undefined)?.approved === true],
+    },
+  ],
+})
+class ReviewWorkflow {
+  calls = 0;
+
+  @OnEvent('doc.submit')
+  async submit(@Entity() doc: Doc) {
+    this.calls++;
+    return { reviewer: 'ann', doc: doc.id, call: this.calls };
+  }
+
+  @OnEvent('doc.check')
+  async check() {}
+
+  @OnEvent('doc.publish')
+  async publish() {
+    return { url: '/docs/1' };
+  }
 }
 
 describe('(e) only permanent rejections skip redelivery', () => {
@@ -146,35 +187,26 @@ describe('(c) idle timeouts drive transitions', () => {
 });
 
 describe('(d) Durable callbackId is routable', () => {
-  test.todo('the idle-state callbackId is handed to an app hook with urn and state, not only logged');
-  test.todo('the no_transition wait hands its callbackId to the same hook');
+  test.each([
+    ['idle', 'doc.submit', 'idle:review:0', 'review'],
+    ['no_transition', 'doc.check', 'awaiting:checked:0', 'checked'],
+  ])('the %s wait hands its callbackId to onCallback and resumes from it', async (kind, initialEvent, wait, state) => {
+    const { app, store } = await boot([ReviewWorkflow]);
+    await firstValueFrom(store.create());
+    const onCallback = vi.fn(async () => {});
+    const ctx = new MockDurableContext();
+    const handler = DurableLambdaEventHandler(app, mockWithDurableExecution, { onCallback });
+    const running = handler({ urn: 'doc-1', eventId: 'start-1', initialEvent }, ctx);
+
+    await ctx.waitUntilCallbackRegistered(wait);
+    await vi.waitFor(() => expect(onCallback).toHaveBeenCalled());
+    expect(onCallback).toHaveBeenCalledExactlyOnceWith({ urn: 'doc-1', state, callbackId: `callback:${wait}`, kind });
+    ctx.submitCallback(wait, JSON.stringify({ event: 'doc.publish', payload: { approved: true } }));
+    await expect(running).resolves.toEqual({ urn: 'doc-1', status: 'completed', state: 'published' });
+  });
 });
 
 describe('(k) handler output reaches the caller', () => {
-  @Workflow<Doc, string, string>({
-    name: 'ReviewWorkflow',
-    entityService: docs,
-    states: { finals: ['published'], idles: ['review'], failed: 'failed' },
-    transitions: [
-      { from: ['draft'], to: 'review', event: 'doc.submit' },
-      { from: ['review'], to: 'published', event: 'doc.publish' },
-    ],
-  })
-  class ReviewWorkflow {
-    calls = 0;
-
-    @OnEvent('doc.submit')
-    async submit(@Entity() doc: Doc) {
-      this.calls++;
-      return { reviewer: 'ann', doc: doc.id, call: this.calls };
-    }
-
-    @OnEvent('doc.publish')
-    async publish() {
-      return { url: '/docs/1' };
-    }
-  }
-
   test('idle and final results carry the committed handler output', async () => {
     const { orchestrator, store } = await boot([ReviewWorkflow]);
     await firstValueFrom(store.create());
