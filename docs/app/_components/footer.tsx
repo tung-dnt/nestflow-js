@@ -1,133 +1,83 @@
 import Link from 'next/link';
+import { GITHUB_URL, NPM_URL } from './shared';
+
+interface FooterLink {
+  label: string;
+  href: string;
+}
+
+const COLUMNS: { title: string; links: FooterLink[] }[] = [
+  {
+    title: 'Documentation',
+    links: [
+      { label: 'Introduction', href: '/docs/introduction' },
+      { label: 'Quick Start', href: '/docs/quick-start' },
+      { label: 'Workflow', href: '/docs/concepts/workflow-definition' },
+      { label: 'Adapters', href: '/docs/api-reference/adapters' },
+    ],
+  },
+  {
+    title: 'Resources',
+    links: [
+      { label: 'Examples', href: '/docs/examples/lambda-order-state-machine' },
+      { label: 'API Reference', href: '/docs/api-reference/workflow-module' },
+      { label: 'GitHub', href: GITHUB_URL },
+      { label: 'npm', href: NPM_URL },
+    ],
+  },
+  {
+    title: 'More',
+    links: [
+      { label: 'Contributing', href: `${GITHUB_URL}/blob/main/CONTRIBUTING.md` },
+      { label: 'Changelog', href: `${GITHUB_URL}/blob/main/CHANGELOG.md` },
+      { label: 'License', href: `${GITHUB_URL}/blob/main/LICENSE` },
+    ],
+  },
+];
+
+const LINK_CLASS = 'py-2.5 text-[15px] text-nf-muted no-underline transition-colors hover:text-nf-text';
+
+function FooterItem({ label, href }: FooterLink) {
+  if (href.startsWith('/')) {
+    return (
+      <Link href={href} className={LINK_CLASS}>
+        {label}
+      </Link>
+    );
+  }
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className={LINK_CLASS}>
+      {label}
+    </a>
+  );
+}
 
 export function Footer() {
   return (
-    <footer className="border-t border-fd-border bg-fd-card px-6 py-12">
-      <div className="mx-auto grid max-w-5xl gap-8 sm:grid-cols-3">
-        {/* Documentation */}
-        <div>
-          <h3 className="mb-4 text-sm font-semibold uppercase tracking-wider text-fd-muted-foreground">
-            Documentation
-          </h3>
-          <ul className="space-y-2">
-            <li>
-              <Link
-                href="/docs/introduction"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                Introduction
-              </Link>
-            </li>
-            <li>
-              <Link
-                href="/docs/quick-start"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                Quick Start
-              </Link>
-            </li>
-            <li>
-              <Link
-                href="/docs/concepts/workflow-definition"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                Workflow
-              </Link>
-            </li>
-            <li>
-              <Link
-                href="/docs/api-reference/adapters"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                Adapters
-              </Link>
-            </li>
-          </ul>
+    <footer className="border-t border-nf-hairline">
+      <div className="mx-auto w-full max-w-[1344px] px-5 pb-10 pt-14 sm:px-8 lg:px-12">
+        <div className="flex flex-wrap justify-between gap-x-16 gap-y-10">
+          <div className="max-w-[360px]">
+            <div className="flex items-center gap-2.5 text-[17px] font-semibold">
+              <img src="/img/logo.jpeg" alt="" width={30} height={30} className="rounded-[7px]" />
+              NestflowJS
+            </div>
+            <p className="mt-3.5 text-[15px] text-nf-muted">Workflow and state machine for NestJS.</p>
+          </div>
+          <div className="flex flex-wrap gap-x-[72px] gap-y-8">
+            {COLUMNS.map((column) => (
+              <nav key={column.title} aria-label={column.title} className="flex flex-col">
+                <h3 className="mb-1.5 text-[13px] font-normal text-nf-dim">{column.title}</h3>
+                {column.links.map((link) => (
+                  <FooterItem key={link.label} {...link} />
+                ))}
+              </nav>
+            ))}
+          </div>
         </div>
-
-        {/* Resources */}
-        <div>
-          <h3 className="mb-4 text-sm font-semibold uppercase tracking-wider text-fd-muted-foreground">Resources</h3>
-          <ul className="space-y-2">
-            <li>
-              <Link
-                href="/docs/examples/lambda-order-state-machine"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                Examples
-              </Link>
-            </li>
-            <li>
-              <Link
-                href="/docs/api-reference/workflow-module"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                API Reference
-              </Link>
-            </li>
-            <li>
-              <a
-                href="https://github.com/tung-dnt/nestflow-js"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                GitHub
-              </a>
-            </li>
-            <li>
-              <a
-                href="https://www.npmjs.com/package/nestflow-js"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                npm
-              </a>
-            </li>
-          </ul>
-        </div>
-
-        {/* More */}
-        <div>
-          <h3 className="mb-4 text-sm font-semibold uppercase tracking-wider text-fd-muted-foreground">More</h3>
-          <ul className="space-y-2">
-            <li>
-              <a
-                href="https://github.com/tung-dnt/nestflow-js/blob/main/CONTRIBUTING.md"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                Contributing
-              </a>
-            </li>
-            <li>
-              <a
-                href="https://github.com/tung-dnt/nestflow-js/blob/main/CHANGELOG.md"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                Changelog
-              </a>
-            </li>
-            <li>
-              <a
-                href="https://github.com/tung-dnt/nestflow-js/blob/main/LICENSE"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sm text-fd-foreground/80 transition-colors hover:text-fd-foreground no-underline"
-              >
-                License
-              </a>
-            </li>
-          </ul>
-        </div>
-      </div>
-
-      <div className="mx-auto mt-8 max-w-5xl border-t border-fd-border pt-6 text-center text-sm text-fd-muted-foreground">
-        Copyright &copy; {new Date().getFullYear()} Thomas Do (tung-dnt). Built with Fumadocs.
+        <p className="mt-12 border-t border-nf-hairline pt-5 text-[13px] text-nf-dim">
+          Copyright © {new Date().getFullYear()} Thomas Do (tung-dnt). Built with Fumadocs.
+        </p>
       </div>
     </footer>
   );
