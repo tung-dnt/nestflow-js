@@ -1,6 +1,6 @@
 {
   "name": "@nestflow-js/validator-arktype",
-  "version": "0.1.16",
+  "version": "0.1.15",
   "description": "ArkType payload validation for nestflow-js workflow handlers",
   "license": "MIT",
   "repository": {
