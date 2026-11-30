@@ -21,6 +21,11 @@ on:
         type: boolean
         default: false
 
+# One release at a time. A queued run waits, then releases whatever main holds.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -34,6 +39,8 @@ jobs:
       - name: 📥 Checkout code
         uses: actions/checkout@v7
         with:
+          # A queued run must start from the previous run's version bump, not from its own trigger commit.
+          ref: main
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -112,8 +119,10 @@ jobs:
           NPM_CONFIG_PROVENANCE: true
 
       # Push only after publishing, so a failed publish leaves no tag that blocks the next run.
+      # Merge first: a commit that landed on main during this run must not reject the push and strand the published version.
       - name: 🚀 Push changes
         run: |
+          git pull --no-rebase --no-edit origin main
           git push origin main
           git push origin ${{ steps.version.outputs.new_version }}
 

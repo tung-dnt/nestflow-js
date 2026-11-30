@@ -1,3 +1,11 @@
+## v0.5.5
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.4...v0.5.5)
+
+### 📦 Build
+
+- **deps-dev:** Bump typescript from 5.9.3 to 7.0.2 ([bb5a335](https://github.com/tung-dnt/nestflow-js/commit/bb5a335))
+
 ## v0.5.4
 
 [compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.3...v0.5.4)
