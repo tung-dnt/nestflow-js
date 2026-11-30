@@ -21,7 +21,7 @@
     "@google-cloud/pubsub": "^6.4.1",
     "@nestjs/common": "^12.6.2",
     "@nestjs/core": "^12.6.2",
-    "amqplib": "^0.10.9",
+    "amqplib": "^2.4.2",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.14.3",
     "nestflow-js": "workspace:*",
@@ -30,7 +30,7 @@
     "rxjs": "^7.8.2"
   },
   "devDependencies": {
-    "@types/amqplib": "^0.10.8",
+    "@types/amqplib": "^2.2.1",
     "@types/node": "26.6.11",
     "@types/pg": "^8.23.1"
   }
