@@ -1,0 +1,84 @@
+---
+title: Payload Validators
+description: Validate @Payload(schema) with Zod, Valibot, ArkType, Joi, or your own function.
+---
+
+`@Payload(schema)` checks nothing until you register a `payloadValidator`. Register one per `WorkflowModule.register()` call.
+
+| Schema library | Validator | Install |
+|----------------|-----------|---------|
+| Zod, Valibot, ArkType, or another [Standard Schema](https://standardschema.dev) v1 library | `standardSchemaPayloadValidator` from `nestflow-js/core` | The schema library |
+| Joi 18 | `joiPayloadValidator` from `@nestflow-js/validator-joi` | `@nestflow-js/validator-joi` and `joi` |
+| Anything else | [Your own function](#custom-validator) | Nothing |
+
+## Standard Schema
+
+```bash
+pnpm add zod
+```
+
+```typescript
+import { Entity, OnEvent, Payload, WorkflowModule, standardSchemaPayloadValidator } from 'nestflow-js/core';
+import { z } from 'zod';
+
+WorkflowModule.register({ entities, workflows, payloadValidator: standardSchemaPayloadValidator });
+
+const SubmitOrder = z.object({ amount: z.number().positive() });
+
+@OnEvent('order.submit')
+async onSubmit(@Entity() order: Order, @Payload(SubmitOrder) data: z.infer<typeof SubmitOrder>) {
+	return { amount: data.amount };
+}
+```
+
+## Joi
+
+```bash
+pnpm add @nestflow-js/validator-joi joi
+```
+
+```typescript
+import { joiPayloadValidator } from '@nestflow-js/validator-joi';
+import Joi from 'joi';
+import { Entity, OnEvent, Payload, WorkflowModule } from 'nestflow-js/core';
+
+WorkflowModule.register({ entities, workflows, payloadValidator: joiPayloadValidator });
+
+const SubmitOrder = Joi.object({ amount: Joi.number().positive().required() });
+
+@OnEvent('order.submit')
+async onSubmit(@Entity() order: Order, @Payload(SubmitOrder) data: { amount: number }) {
+	return { amount: data.amount };
+}
+```
+
+The validator runs `schema.validateAsync(payload)`, so Joi type conversion and external rules apply. The handler receives the converted value.
+
+## Custom validator
+
+Write a function that returns the validated payload, or a promise for it, and throws on failure.
+
+```typescript
+import type { PayloadValidator } from 'nestflow-js/core';
+
+const payloadValidator: PayloadValidator = (schema, payload) => (schema as MySchema).parse(payload);
+```
+
+## What the handler gets
+
+| Case | Result |
+|------|--------|
+| The validator returns a value | Guards, `@OnDefault`, and the handler receive that value. |
+| The validator throws or rejects | `InvalidPayloadException` (HTTP 400). The handler does not run, and [broker adapters dead-letter the message](/docs/api-reference/adapters#retries-and-delivery-errors). |
+| The schema is not one the validator supports | The same `InvalidPayloadException`, on every event. |
+| No validator is registered | The schema is ignored and the raw payload arrives. |
+
+```typescript
+// Don't: no validator, so SubmitOrder is never checked
+WorkflowModule.register({ entities, workflows });
+
+// Do
+WorkflowModule.register({ entities, workflows, payloadValidator: standardSchemaPayloadValidator });
+```
+
+A handler uses one schema. Put it on one `@Payload(schema)` parameter.

@@ -145,6 +145,8 @@ Before you deploy the Durable Lambda replay changes, drain executions started on
 - [Choose a deployment architecture](https://nestflow.organit.dev/docs/deployment-architecture)
 - [Workflow Definition](https://nestflow.organit.dev/docs/concepts/workflow-definition)
 - [Durable Lambda Adapter](https://nestflow.organit.dev/docs/plugins/durable-lambda)
+- Broker adapters: [RabbitMQ](https://nestflow.organit.dev/docs/plugins/rabbitmq), [Azure Service Bus](https://nestflow.organit.dev/docs/plugins/azure-service-bus), [Google Cloud Pub/Sub](https://nestflow.organit.dev/docs/plugins/gcp-pubsub)
+- [Payload Validators](https://nestflow.organit.dev/docs/plugins/payload-validators)
 - [API Reference](https://nestflow.organit.dev/docs/api-reference/workflow-module)
 - [Examples](https://nestflow.organit.dev/docs/examples/lambda-order-state-machine)
 

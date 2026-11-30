@@ -1,0 +1,74 @@
+---
+title: Azure Service Bus Adapter
+description: Run one workflow transition per Service Bus message in an Azure Functions queue trigger.
+---
+
+`createAzureServiceBusAdapter` builds an Azure Functions v4 queue trigger. Each message runs one transition. The adapter sends the next event before the host completes the message.
+
+## Setup
+
+```bash
+pnpm add @azure/functions @azure/service-bus
+```
+
+Create a work queue and a second queue for dead letters. Then register the trigger.
+
+```typescript
+import { app } from '@azure/functions';
+import { ServiceBusClient } from '@azure/service-bus';
+import { createAzureServiceBusAdapter, processWorkflowMessage } from 'nestflow-js/adapter';
+import { firstValueFrom } from 'rxjs';
+
+const client = new ServiceBusClient(connectionString);
+const sender = client.createSender('workflow');
+const deadLetterSender = client.createSender('workflow-dead-letter');
+
+const { publish, trigger } = createAzureServiceBusAdapter({
+	sender,
+	connection: 'ServiceBusConnection',
+	queueName: 'workflow',
+	// orchestrator is app.get(OrchestratorService) from your Nest application context.
+	consume: (raw) => firstValueFrom(processWorkflowMessage(orchestrator, raw)),
+	publishDelayed: async (event, delayMs) => {
+		const body = Buffer.from(JSON.stringify(event));
+		await sender.scheduleMessages({ body, contentType: 'application/json' }, new Date(Date.now() + delayMs));
+	},
+	deadLetter: async (message, error) => {
+		const reason = error instanceof Error ? error.message : String(error);
+		await deadLetterSender.sendMessages({ body: message, applicationProperties: { reason } });
+	},
+});
+
+app.serviceBusQueue('consumeWorkflow', trigger);
+```
+
+Start a workflow with `publish(event)`, or send the event as a JSON message body to the queue.
+
+## Options
+
+| Option | Value |
+|--------|-------|
+| `sender` | Your `ServiceBusSender` for the work queue. |
+| `connection` | The **name** of the app setting that holds the connection, not its secret value. |
+| `queueName` | The work queue name. |
+| `consume(raw)` | Runs one attempt and resolves its result. Pass `processWorkflowMessage` as shown. |
+| `publishDelayed(event, delayMs)` | Delivers `event` after `delayMs`. `sender.scheduleMessages` does this. |
+| `deadLetter(message, error)` | Stores a message that redelivery cannot fix. |
+
+## What happens to each message
+
+| Outcome | Result |
+|---------|--------|
+| The transition succeeds | The adapter sends the next or delayed event. The host completes the message. |
+| A [permanent error](/docs/api-reference/adapters#retries-and-delivery-errors) | The adapter calls `deadLetter`. The host then completes the message. |
+| Any other error | The trigger throws. The host redelivers up to the queue's `MaxDeliveryCount`. |
+
+See [broker factories](/docs/api-reference/adapters#broker-factories) for the rules all broker adapters share.
+
+## Before you deploy
+
+- Set the queue's maximum delivery count, and monitor its dead-letter subqueue for messages that keep failing.
+- Size the database connection pool for the maximum number of function instances.
+- Keep connection strings in app settings or a secret store, not in the repository.
+
+This adapter does not use Azure Durable Functions or provide its execution history. The [broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow) has a full function app.

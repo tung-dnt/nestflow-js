@@ -1,0 +1,85 @@
+---
+title: Google Cloud Pub/Sub Adapter
+description: Run one workflow transition per Pub/Sub push delivery on Cloud Run.
+---
+
+`createGcpPubSubAdapter` handles a Pub/Sub push request. Each delivery runs one transition. The adapter publishes the next event before it tells you to acknowledge.
+
+## Setup
+
+```bash
+pnpm add @google-cloud/pubsub
+```
+
+Create a topic, a push subscription to your service, and a second topic for dead letters.
+
+```typescript
+import { setTimeout } from 'node:timers/promises';
+import { PubSub } from '@google-cloud/pubsub';
+import { createGcpPubSubAdapter, processWorkflowMessage } from 'nestflow-js/adapter';
+import { firstValueFrom } from 'rxjs';
+
+const pubsub = new PubSub();
+const topic = pubsub.topic('workflow');
+const deadLetterTopic = pubsub.topic('workflow-dead-letter');
+
+const { publish, consumePush } = createGcpPubSubAdapter({
+	topic,
+	subscription: 'projects/my-project/subscriptions/workflow-push',
+	// orchestrator is app.get(OrchestratorService) from your Nest application context.
+	consume: (raw) => firstValueFrom(processWorkflowMessage(orchestrator, raw)),
+	publishDelayed: async (event, delayMs) => {
+		await setTimeout(delayMs);
+		await topic.publishMessage({ data: Buffer.from(JSON.stringify(event)) });
+	},
+	deadLetter: async (envelope, error) => {
+		const reason = error instanceof Error ? error.message : String(error);
+		await deadLetterTopic.publishMessage({ data: Buffer.from(JSON.stringify(envelope)), attributes: { reason } });
+	},
+});
+```
+
+## Handle the push request
+
+Parse the request body as JSON, pass it to `consumePush`, and send the status it resolves.
+
+```typescript
+try {
+	response.writeHead(await consumePush(envelope)).end();
+} catch (error) {
+	// A non-2xx answer makes Pub/Sub redeliver.
+	response.writeHead(503).end();
+}
+```
+
+Start a workflow with `publish(event)`, or publish the event's JSON as the message data. Pub/Sub wraps it in the base64 push envelope. Do not encode the event a second time.
+
+## Options
+
+| Option | Value |
+|--------|-------|
+| `topic` | Your Pub/Sub topic for workflow events. |
+| `subscription` | The full push subscription name, `projects/PROJECT/subscriptions/SUBSCRIPTION`. |
+| `consume(raw)` | Runs one attempt and resolves its result. Pass `processWorkflowMessage` as shown. |
+| `publishDelayed(event, delayMs)` | Delivers `event` after `delayMs`. Pub/Sub has no per-message delay, so you supply one. |
+| `deadLetter(envelope, error)` | Stores a push that redelivery cannot fix. |
+
+## What happens to each delivery
+
+| Outcome | `consumePush` |
+|---------|---------------|
+| The transition succeeds | Publishes the next or delayed event, then resolves `204`. |
+| A [permanent error](/docs/api-reference/adapters#retries-and-delivery-errors) | Calls `deadLetter`, then resolves `204`. |
+| The envelope is not a message of `subscription` | Resolves `400`. |
+| Any other error | Throws. Answer with a non-2xx status. |
+
+See [broker factories](/docs/api-reference/adapters#broker-factories) for the rules all broker adapters share.
+
+## Before you deploy
+
+- Require authentication on the service. Set the subscription's OIDC audience to the service URL and grant its push identity permission to invoke the service.
+- Grant the service identity permission to publish to both topics.
+- Attach a dead-letter policy to the subscription.
+- The sample `publishDelayed` holds the push request open for the delay. Set the acknowledgement deadline above the longest delay, or schedule with Cloud Tasks.
+
+This adapter does not use Google Cloud Workflows. The [broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow) has a full Cloud Run service.

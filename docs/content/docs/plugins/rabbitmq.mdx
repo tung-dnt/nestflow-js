@@ -1,0 +1,98 @@
+---
+title: RabbitMQ Adapter
+description: Run one workflow transition per RabbitMQ message with createRabbitMQAdapter.
+---
+
+`createRabbitMQAdapter` reads one message, runs one transition, publishes the next event, and then acknowledges. You own the connection, the queues, and the worker loop.
+
+## Setup
+
+```bash
+pnpm add amqplib
+```
+
+Declare a work queue with a delivery limit, a dead-letter queue, and a wait queue for delays. Then create the adapter on a confirm channel.
+
+```typescript
+import amqp from 'amqplib';
+import { createRabbitMQAdapter, processWorkflowMessage } from 'nestflow-js/adapter';
+import { firstValueFrom } from 'rxjs';
+
+const queue = 'workflow';
+const connection = await amqp.connect('amqp://localhost');
+const channel = await connection.createConfirmChannel();
+
+await channel.assertQueue(`${queue}.dead-letter`, { durable: true });
+await channel.assertQueue(queue, {
+	durable: true,
+	arguments: { 'x-queue-type': 'quorum', 'x-delivery-limit': 8 },
+	deadLetterExchange: '',
+	deadLetterRoutingKey: `${queue}.dead-letter`,
+});
+// Expired messages dead-letter from the wait queue back to the work queue.
+await channel.assertQueue(`${queue}.delay`, { durable: true, deadLetterExchange: '', deadLetterRoutingKey: queue });
+
+const { publish, consumeOne } = createRabbitMQAdapter({
+	channel,
+	queue,
+	// orchestrator is app.get(OrchestratorService) from your Nest application context.
+	consume: (raw) => firstValueFrom(processWorkflowMessage(orchestrator, raw)),
+	publishDelayed: (event, delayMs) =>
+		new Promise<void>((resolve, reject) => {
+			channel.sendToQueue(
+				`${queue}.delay`,
+				Buffer.from(JSON.stringify(event)),
+				{ persistent: true, contentType: 'application/json', expiration: String(delayMs) },
+				(error) => (error ? reject(error) : resolve()),
+			);
+		}),
+});
+```
+
+## Options
+
+| Option | Value |
+|--------|-------|
+| `channel` | Your amqplib confirm channel. Create one adapter per channel. |
+| `queue` | The name of a queue you declared. |
+| `consume(raw)` | Runs one attempt and resolves its result. Pass `processWorkflowMessage` as shown. |
+| `publishDelayed(event, delayMs)` | Delivers `event` to `queue` after `delayMs`. Resolve only after the broker confirms. |
+
+## Run the worker
+
+`consumeOne()` handles at most one message. It resolves `false` when the queue is empty.
+
+```typescript
+import { setTimeout } from 'node:timers/promises';
+
+while (running) {
+	const received = await consumeOne().catch((error) => {
+		console.error('Workflow delivery failed', error);
+		return false;
+	});
+	if (!received) await setTimeout(500);
+}
+```
+
+Start a workflow with `publish`. It sends a persistent message and rejects when RabbitMQ cannot route it.
+
+```typescript
+await publish({ event: 'order.submit', urn: order.id, eventId: commandId, attempt: 0 });
+```
+
+## What happens to each message
+
+| Outcome | The adapter |
+|---------|-------------|
+| The transition succeeds | Publishes the next or delayed event, then acknowledges. |
+| A [permanent error](/docs/api-reference/adapters#retries-and-delivery-errors), invalid JSON, or invalid UTF-8 | Rejects without requeue. The queue's dead-letter routing takes the message. |
+| Any other error | Rejects with requeue, then `consumeOne()` throws. |
+
+See [broker factories](/docs/api-reference/adapters#broker-factories) for the rules all broker adapters share.
+
+## Limits
+
+- A per-message TTL expires only at the head of the wait queue, so a long delay holds back shorter ones. Use the delayed-message plugin or one wait queue per delay when that matters.
+- The adapter opens no connection and starts no consumer. A closed channel or connection is yours to detect.
+
+The [broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow) runs this worker with PostgreSQL and Docker Compose.

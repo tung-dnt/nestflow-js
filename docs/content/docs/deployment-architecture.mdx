@@ -8,10 +8,10 @@ Keep the `@Workflow` class and its handlers independent of the host. Pick an ada
 | Deployment | Adapter | Who drives the next transition? |
 | --- | --- | --- |
 | Single Node service | `runInProcess` | The current process follows automatic transitions. The caller resumes a paused workflow. |
-| Server or container with RabbitMQ | `createRabbitMQAdapter` | A worker consumes one event and publishes the next one. |
-| AWS Durable Lambda | `createDurableLambdaHandler` | AWS checkpoints attempts and waits for callbacks. |
-| Azure Functions with Service Bus | `createAzureServiceBusAdapter` | A queue-triggered function processes an event and publishes the next one. |
-| Google Cloud Run with Pub/Sub | `createGcpPubSubAdapter` | Pub/Sub pushes an event to a private service. The service publishes the next one. |
+| Server or container with RabbitMQ | [`createRabbitMQAdapter`](/docs/plugins/rabbitmq) | A worker consumes one event and publishes the next one. |
+| AWS Durable Lambda | [`createDurableLambdaHandler`](/docs/plugins/durable-lambda) | AWS checkpoints attempts and waits for callbacks. |
+| Azure Functions with Service Bus | [`createAzureServiceBusAdapter`](/docs/plugins/azure-service-bus) | A queue-triggered function processes an event and publishes the next one. |
+| Google Cloud Run with Pub/Sub | [`createGcpPubSubAdapter`](/docs/plugins/gcp-pubsub) | Pub/Sub pushes an event to a private service. The service publishes the next one. |
 
 ## Single Node service
 
@@ -36,15 +36,7 @@ Use a broker when several replicas share work, or when a new worker must finish 
 
 The factory publishes the result, then acknowledges the message. See [broker factories](/docs/api-reference/adapters#broker-factories) for result handling and crash behavior. See [retries and delivery errors](/docs/api-reference/adapters#retries-and-delivery-errors) for dead letters.
 
-An idle state with `onTimeout` schedules its timeout event through `publishDelayed`. Without `onTimeout`, persist the deadline and deliver an explicit timeout event yourself.
-
-### Delays per host
-
-| Host | Delay mechanism | Limit |
-| --- | --- | --- |
-| RabbitMQ | Per-message TTL on a wait queue that dead-letters back | A TTL expires only at the head of a queue, so a long delay holds back shorter ones. Use the delayed-message plugin or one wait queue per delay. |
-| Azure Service Bus | `sender.scheduleMessages` | None in the example |
-| Pub/Sub | The example holds the push request open until the delay passes | Set the acknowledgement deadline above the longest delay, or use Cloud Tasks. |
+An idle state with `onTimeout` schedules its timeout event through `publishDelayed`. Without `onTimeout`, persist the deadline and deliver an explicit timeout event yourself. Each broker delays messages differently, and each adapter page shows how.
 
 ## AWS serverless
 
@@ -59,19 +51,8 @@ export const handler = createDurableLambdaHandler(app, withDurableExecution);
 
 ## Azure serverless
 
-Use the [Service Bus trigger](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-service-bus-trigger) when a Function handles one queue message and exits.
-
-- **Provide:** a `deadLetter(message, error)` hook and the queue's maximum delivery count.
-- **Provide:** a database connection pool sized for the maximum number of function instances.
-- The example shares the workflow and the PostgreSQL store with the container worker.
-
-This adapter does not use Azure Durable Functions or provide its execution history.
+Use the [Azure Service Bus adapter](/docs/plugins/azure-service-bus) when a Function handles one queue message and exits. The example shares the workflow and the PostgreSQL store with the container worker.
 
 ## Google Cloud serverless
 
-Use an [authenticated Pub/Sub push subscription](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions) with Cloud Run.
-
-- **Provide:** a `deadLetter(envelope, error)` hook.
-- **Grant:** the push identity permission to invoke the service, and the service identity permission to publish continuations.
-
-This adapter does not use Google Cloud Workflows.
+Use the [Google Cloud Pub/Sub adapter](/docs/plugins/gcp-pubsub) with an authenticated push subscription to Cloud Run.

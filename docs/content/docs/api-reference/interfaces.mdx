@@ -264,18 +264,7 @@ type PayloadValidator = (schema: unknown, payload: unknown) => unknown;
 
 Return the validated payload or a promise for it. The handler receives that value. A throw or rejection raises `InvalidPayloadException` and the handler does not run.
 
-Register it with the `payloadValidator` option of `WorkflowModule.register()`. Without one, schemas are ignored.
-
-| Validator | Import | Schema library |
-|-----------|--------|----------------|
-| `standardSchemaPayloadValidator` | `nestflow-js/core` | Any [Standard Schema](https://standardschema.dev) v1 library, such as Zod, Valibot, or ArkType. Install the library yourself. |
-| `joiPayloadValidator` | `@nestflow-js/validator-joi` | Joi 18 (`joi` is a peer dependency). |
-
-```typescript
-WorkflowModule.register({ entities, workflows, payloadValidator: standardSchemaPayloadValidator });
-```
-
-For another format, write your own function with the `PayloadValidator` signature.
+See [payload validators](/docs/plugins/payload-validators) for the validators that ship and how to register one.
 
 ## WorkflowExecution
 

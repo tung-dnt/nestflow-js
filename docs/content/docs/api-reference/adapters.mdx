@@ -101,7 +101,7 @@ Backoff never holds the broker's message lock. After 8 deferrals the call fails 
 Each factory takes two callbacks you own:
 
 - `consume(raw)` resolves the transition result. Pass the `consume` function above.
-- `publishDelayed(event, delayMs)` delivers an event after a delay. You write it. See [delays per host](/docs/deployment-architecture#delays-per-host).
+- `publishDelayed(event, delayMs)` delivers an event after a delay. You write it. Each broker page below shows one.
 
 The factory handles the result, then acknowledges the inbound message:
 
@@ -119,63 +119,13 @@ Do not resolve `publishDelayed` until the broker durably accepts the delayed eve
 
 For a custom broker, call `deliverWorkflowMessage(consume, publish, publishDelayed, raw)` and acknowledge only after it resolves. Use `isPermanentDeliveryError(error)` to choose the dead-letter path. The [broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow) runs all three factories.
 
-#### RabbitMQ
+Each factory has its own page:
 
-```typescript
-const { publish, consumeOne } = createRabbitMQAdapter({ channel, queue, consume, publishDelayed });
-```
-
-| Option | Value |
-|--------|-------|
-| `channel` | An app-owned amqplib confirm channel. One adapter per channel. |
-| `queue` | A declared queue name. |
-| `consume`, `publishDelayed` | See above. |
-
-- `consumeOne()` reads at most one message. It resolves `false` when the queue is empty and `true` otherwise.
-- `publish(event)` sends a persistent, mandatory message and rejects when the broker cannot route it.
-- On success the adapter acknowledges. A permanent error rejects the message without requeue. Any other error rejects with requeue, then rethrows.
-
-#### Azure Service Bus
-
-```typescript
-const { publish, trigger } = createAzureServiceBusAdapter({
-	sender, connection: 'ServiceBusConnection', queueName, consume, publishDelayed, deadLetter,
-});
-app.serviceBusQueue('consumeWorkflow', trigger);
-```
-
-| Option | Value |
-|--------|-------|
-| `sender` | An app-owned `ServiceBusSender`. |
-| `connection` | The app **setting name**, not its secret value. |
-| `queueName` | The queue name. |
-| `consume`, `publishDelayed` | See above. |
-| `deadLetter(message, error)` | Stores a message that redelivery cannot fix, for example in an app-owned queue. |
-
-- The trigger uses `cardinality: 'one'` and auto-completes the message when `handler` resolves.
-- After `deadLetter` resolves, `handler` resolves and the host completes the original message.
-- Any other error rethrows. The host redelivers up to the queue's `MaxDeliveryCount`. Monitor the dead-letter subqueue for messages that keep failing.
-
-#### Google Cloud Pub/Sub
-
-```typescript
-const { publish, consumePush } = createGcpPubSubAdapter({
-	topic, subscription, consume, publishDelayed, deadLetter,
-});
-response.writeHead(await consumePush(envelope)).end();
-```
-
-| Option | Value |
-|--------|-------|
-| `topic` | An app-owned Pub/Sub topic with `publishMessage`. |
-| `subscription` | The full name, `projects/PROJECT/subscriptions/SUBSCRIPTION`. |
-| `consume`, `publishDelayed` | See above. |
-| `deadLetter(envelope, error)` | Stores a push that redelivery cannot fix, for example in an app-owned topic. |
-
-- Authenticate the push request first, then pass the decoded JSON envelope to `consumePush(envelope)`.
-- It resolves `204` after the continuation publish succeeds or after `deadLetter`. Send that status. Pub/Sub treats 2xx as an acknowledgement.
-- It resolves `400` for an envelope that is not a message of `subscription`.
-- Any other error rethrows. Answer with a non-2xx response so Pub/Sub redelivers.
+| Broker | Factory | Setup, options, and settlement |
+|--------|---------|--------------------------------|
+| RabbitMQ | `createRabbitMQAdapter` | [RabbitMQ adapter](/docs/plugins/rabbitmq) |
+| Azure Service Bus | `createAzureServiceBusAdapter` | [Azure Service Bus adapter](/docs/plugins/azure-service-bus) |
+| Google Cloud Pub/Sub | `createGcpPubSubAdapter` | [Google Cloud Pub/Sub adapter](/docs/plugins/gcp-pubsub) |
 
 ## BaseWorkflowAdapter
 

@@ -60,7 +60,7 @@ Keep guards pure, because the orchestrator can evaluate them again. A receipt ho
 
 ## Validate payloads
 
-Register a `payloadValidator` in `WorkflowModule.register()`, then pass a schema to `@Payload()`. See [PayloadValidator](/docs/api-reference/interfaces#payloadvalidator) for validators and setup.
+Register a `payloadValidator` in `WorkflowModule.register()`, then pass a schema to `@Payload()`. See [payload validators](/docs/plugins/payload-validators) for the validators and setup.
 
 ```typescript
 import { z } from 'zod';

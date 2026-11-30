@@ -1,6 +1,10 @@
 {
   "title": "Plugins",
   "pages": [
-    "durable-lambda"
+    "durable-lambda",
+    "rabbitmq",
+    "azure-service-bus",
+    "gcp-pubsub",
+    "payload-validators"
   ]
 }

@@ -26,7 +26,7 @@ Use it for backend workflows with clear states, such as orders, approvals, payme
 - [Idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts): an idle state can fire a timeout event.
 - [Handler timeouts and leases](/docs/concepts/events-and-handlers#long-running-handlers): a handler can time out and renew its claim.
 - [Versioned workflows](/docs/concepts/workflow-definition#versioned-definitions): entities keep the version they started with.
-- [Payload validation](/docs/api-reference/interfaces#payloadvalidator): `@Payload(schema)` works with Standard Schema libraries and Joi.
+- [Payload validation](/docs/plugins/payload-validators): `@Payload(schema)` works with Standard Schema libraries and Joi.
 - [Storage-agnostic](/docs/concepts/entity-service): implement `WorkflowEntity` over any store with an atomic claim and commit.
 - [Cancellation, history, and telemetry](/docs/api-reference/workflow-module#transition-history): optional ports.
 - [Four peer dependencies](/docs/quick-start#installation): `@nestjs/common`, `@nestjs/core`, `reflect-metadata`, and `rxjs`.
