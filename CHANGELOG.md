@@ -1,3 +1,74 @@
+## v0.1.16
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.1.15...v0.1.16)
+
+### 🚀 Enhancements
+
+- **core:** ⚠️  Upgrade to NestJS 12 ([fce2ac9](https://github.com/tung-dnt/nestflow-js/commit/fce2ac9))
+- **workflow:** Add telemetry and outbox recovery ([6661459](https://github.com/tung-dnt/nestflow-js/commit/6661459))
+- **workflow:** Support cancellation and transition history ([293701d](https://github.com/tung-dnt/nestflow-js/commit/293701d))
+- **adapter:** Add broker transports and a PostgreSQL recovery example ([f93dea0](https://github.com/tung-dnt/nestflow-js/commit/f93dea0))
+- **validation:** Publish schema validators and await parsed payloads ([15aa1d9](https://github.com/tung-dnt/nestflow-js/commit/15aa1d9))
+- **workflow:** ⚠️  Make execution and persistence Observable-first ([80b742f](https://github.com/tung-dnt/nestflow-js/commit/80b742f))
+- **exception:** Add RetryExhaustedException ([4500fe8](https://github.com/tung-dnt/nestflow-js/commit/4500fe8))
+- **core:** Return handler output in transit results ([3ab8ecb](https://github.com/tung-dnt/nestflow-js/commit/3ab8ecb))
+- **adapter:** Hand durable callback IDs to an onCallback hook ([4a6398a](https://github.com/tung-dnt/nestflow-js/commit/4a6398a))
+- **adapter:** ⚠️  Carry retries and deferrals across broker deliveries ([f60b787](https://github.com/tung-dnt/nestflow-js/commit/f60b787))
+- **core:** Renew leases, time out handlers and deliver cancellation ([cb22308](https://github.com/tung-dnt/nestflow-js/commit/cb22308))
+- **core:** Turn idle timeouts into workflow transitions ([05da302](https://github.com/tung-dnt/nestflow-js/commit/05da302))
+- **core:** Scope handlers per workflow and route entities by definition version ([8b3464e](https://github.com/tung-dnt/nestflow-js/commit/8b3464e))
+- **adapter:** Roll long-lived durable entities over to a new execution ([4a87912](https://github.com/tung-dnt/nestflow-js/commit/4a87912))
+- **core:** Encode receipts at rest and bound receipt retention ([6cd0cf5](https://github.com/tung-dnt/nestflow-js/commit/6cd0cf5))
+
+### 🩹 Fixes
+
+- **core:** ⚠️  Make workflow transitions safe to retry ([ad0d48d](https://github.com/tung-dnt/nestflow-js/commit/ad0d48d))
+- **ci:** Match validator regression to recovery branch ([5512aec](https://github.com/tung-dnt/nestflow-js/commit/5512aec))
+- **ci:** Isolate broker test database without a static password ([f72964a](https://github.com/tung-dnt/nestflow-js/commit/f72964a))
+- **workflow:** Harden transition outcomes in OrchestratorService ([4b8b423](https://github.com/tung-dnt/nestflow-js/commit/4b8b423))
+- **adapter:** Dead-letter a spent retry budget on RabbitMQ ([26bf92b](https://github.com/tung-dnt/nestflow-js/commit/26bf92b))
+- **workflow:** Run each workflow under its own registration ([9baf83f](https://github.com/tung-dnt/nestflow-js/commit/9baf83f))
+- **adapter:** Dead-letter events no workflow handles ([cf93fa1](https://github.com/tung-dnt/nestflow-js/commit/cf93fa1))
+
+### 💅 Refactors
+
+- **workflow:** ⚠️  Replace outbox recovery with a history port ([935c20a](https://github.com/tung-dnt/nestflow-js/commit/935c20a))
+- **adapter:** Drop comments that restate the code [skip-mem] ([03eea7b](https://github.com/tung-dnt/nestflow-js/commit/03eea7b))
+
+### 📖 Documentation
+
+- Document the 0.2.0 delivery, timeout, lease and versioning features ([2089e3a](https://github.com/tung-dnt/nestflow-js/commit/2089e3a))
+
+### 📦 Build
+
+- Migrate library and Lambda builds to Vite+ ([6e013cc](https://github.com/tung-dnt/nestflow-js/commit/6e013cc))
+
+### 🏡 Chore
+
+- **tooling:** Adopt Node 26 and Vite+ ([1b15406](https://github.com/tung-dnt/nestflow-js/commit/1b15406))
+
+### ✅ Tests
+
+- **workflow:** Reproduce the orchestrator audit findings ([599a18b](https://github.com/tung-dnt/nestflow-js/commit/599a18b))
+- **adapter:** Reproduce the spent-budget requeue and the empty release ([0536957](https://github.com/tung-dnt/nestflow-js/commit/0536957))
+- **workflow:** Reproduce settings leaking between registrations ([a913b1c](https://github.com/tung-dnt/nestflow-js/commit/a913b1c))
+
+### 🤖 CI
+
+- Read the broker test database password from a repository secret [skip-mem] ([36dade7](https://github.com/tung-dnt/nestflow-js/commit/36dade7))
+
+#### ⚠️ Breaking Changes
+
+- **core:** ⚠️  Upgrade to NestJS 12 ([fce2ac9](https://github.com/tung-dnt/nestflow-js/commit/fce2ac9))
+- **workflow:** ⚠️  Make execution and persistence Observable-first ([80b742f](https://github.com/tung-dnt/nestflow-js/commit/80b742f))
+- **adapter:** ⚠️  Carry retries and deferrals across broker deliveries ([f60b787](https://github.com/tung-dnt/nestflow-js/commit/f60b787))
+- **core:** ⚠️  Make workflow transitions safe to retry ([ad0d48d](https://github.com/tung-dnt/nestflow-js/commit/ad0d48d))
+- **workflow:** ⚠️  Replace outbox recovery with a history port ([935c20a](https://github.com/tung-dnt/nestflow-js/commit/935c20a))
+
+### ❤️ Contributors
+
+- Tung-dnt <tungdnt779901@gmail.com>
+
 ## 0.2.0 (unreleased)
 
 - Require a stable `eventId` and a storage-backed `claimTransition` implementation.

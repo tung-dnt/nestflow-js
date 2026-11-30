@@ -1,6 +1,6 @@
 {
   "name": "@nestflow-js/validator-zod",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Zod payload validation for nestflow-js workflow handlers",
   "license": "MIT",
   "repository": {
