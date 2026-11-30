@@ -44,7 +44,7 @@ type RetryRequest = { status: 'retry'; delayMs: number };
 |---------|----------|
 | Event already committed | Uses the stored receipt instead of running the handler. An `exhausted` receipt raises `RetryExhaustedException`. |
 | Retryable handler error and attempts remain | Releases the claim and emits `{ status: 'retry', delayMs }`. Deliver the same `eventId` with `attempt + 1` after `delayMs`. |
-| Retryable handler error on the last attempt, or no `@WithRetry` | Commits the failure state with an `exhausted` receipt and throws the handler error. Redelivery of that event reports exhaustion without running the handler. |
+| Retryable handler error on the last attempt, or no `@WithRetry` | Commits the failure state with an `exhausted` receipt and throws `RetryExhaustedException` with the handler error as its `cause`. Redelivery of that event throws it again, without a `cause` and without running the handler. |
 | `UnretriableException` from the handler | Commits the failure state with an `unretriable` receipt and returns `{ status: 'final', state }`. |
 | Handler passes its `@OnEvent` timeout | Counts as a handler failure with `HandlerTimeoutException`. |
 
@@ -57,9 +57,10 @@ A delivery system can act on these errors:
 | `NoMatchingTransitionException` | 400 | No transition accepts the event in the entity's current state. An out-of-order event can match later. |
 | `UnknownWorkflowEventException` | 400 | No workflow handles the event, several do and the event names none, or the entity's definition version has no handler for it. |
 | `StaleTimeoutException` | none | A timeout event arrived after the entity left the idle state it expires. |
-| `RetryExhaustedException` | none | The event's retry budget was spent in an earlier attempt. |
+| `RetryExhaustedException` | none | The event's retry budget is spent and the entity is in its failed state. |
+| `InvalidPayloadException` | 400 | The payload failed the handler's `@Payload(schema)`. |
 
-A blank or missing event ID raises `BadRequestException`. If guards rule out an otherwise matching transition in an idle state, the attempt returns `idle` instead. Validation, guard, storage, and post-commit errors propagate without requesting a retry.
+A blank or missing event ID raises `BadRequestException`. The payload is validated before guards and the `@OnDefault` handler run, so they read the validated value. If guards rule out an otherwise matching transition in an idle state, the attempt returns `idle` instead. Validation, guard, storage, and post-commit errors propagate without requesting a retry. An error from `heartbeat()`'s lease renewal or cancellation check is a storage error: the attempt releases its claim and throws it without committing the failed state.
 
 Promise-based callers can subscribe and await the single result with `firstValueFrom`:
 

@@ -101,6 +101,7 @@ The broker adapters send these errors to the dead-letter target and do not redel
 
 - A malformed message or invalid JSON.
 - `UnknownWorkflowEventException`: no workflow handles the event name, several do and the event has no `workflow`, or the entity's version has no handler.
+- `InvalidPayloadException`: the payload failed the handler's `@Payload(schema)`.
 - `RetryExhaustedException`: the handler's budget is spent.
 - `RedeliveryExhaustedException`: the event was deferred 8 times.
 

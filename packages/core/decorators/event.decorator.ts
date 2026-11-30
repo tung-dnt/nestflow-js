@@ -1,4 +1,4 @@
-import type { Duration, WorkflowHandler } from '@/core';
+import type { Duration, WorkflowHandler } from '../types';
 
 /** @internal Metadata key for the list of event handlers on a workflow class. */
 export const WORKFLOW_HANDLER_KEY = 'workflow:metadata';

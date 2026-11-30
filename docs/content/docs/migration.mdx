@@ -6,6 +6,11 @@ description: Breaking changes and new features in each nestflow-js release.
 ## Upgrading to 0.4
 
 - Breaking: require Node.js 26 or later. Earlier versions are no longer tested.
+- Breaking: the attempt that spends a handler's retry budget throws `RetryExhaustedException`, with the handler's error as its `cause`. It used to throw the handler's error itself. Read `error.cause` where you matched on your own error class. The broker adapters now dead-letter the event on that delivery, not on the next one.
+- Breaking: `@Payload(schema)` validation runs before transition guards and the `@OnDefault` handler, and both receive the validated payload. An invalid payload now fails validation even when no transition would have matched.
+- An invalid payload throws `InvalidPayloadException`, which extends `BadRequestException`. The broker adapters dead-letter it.
+- An error from `heartbeat()`'s lease renewal or cancellation check no longer counts as a handler failure. The attempt releases its claim and throws the error, so the event is redelivered and no retry attempt is spent.
+- `RouterService.buildParamDecorators` is split into `validatePayload` and `handlerArgs`.
 
 ## Upgrading to 0.3
 

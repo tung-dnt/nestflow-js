@@ -257,7 +257,10 @@ describe('Workflow runtime adapters', () => {
     const second = await firstValueFrom(processWorkflowMessage(orchestrator, first.nextEvent));
     expect(second).toEqual({ status: 'retry', nextEvent: { ...submit, attempt: 2 }, delayMs: 1 });
     if (second.status !== 'retry') throw new Error('Expected a retry');
-    await expect(firstValueFrom(processWorkflowMessage(orchestrator, second.nextEvent))).rejects.toBe(finalFailure);
+    await expect(firstValueFrom(processWorkflowMessage(orchestrator, second.nextEvent))).rejects.toMatchObject({
+      name: 'RetryExhaustedException',
+      cause: finalFailure,
+    });
     expect(traces.map(({ attempt, outcome }) => ({ attempt, outcome }))).toEqual([
       { attempt: 0, outcome: 'retry' },
       { attempt: 1, outcome: 'retry' },

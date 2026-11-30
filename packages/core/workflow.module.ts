@@ -1,6 +1,7 @@
 import { type DynamicModule, Module, type Provider } from '@nestjs/common';
 import { DiscoveryModule } from '@nestjs/core';
-import { OrchestratorService, RouterFactory } from '@/core';
+import { OrchestratorService } from './providers/orchestrator.service';
+import { RouterFactory } from './providers/router.factory';
 
 import type { WorkflowEntity } from './types';
 import { type PayloadValidator, WORKFLOW_PAYLOAD_VALIDATOR } from './types';

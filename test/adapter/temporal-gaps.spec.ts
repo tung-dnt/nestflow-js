@@ -48,7 +48,7 @@ import type { Provider } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { EventEmitter } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { defer, firstValueFrom, map, of, type Observable } from 'rxjs';
+import { defer, firstValueFrom, map, of, throwError, type Observable } from 'rxjs';
 import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from 'vite-plus/test';
 import { MockDurableContext, mockWithDurableExecution } from '../e2e/fixtures/mock-durable-context';
 
@@ -286,7 +286,10 @@ describe('(a) broker retry state survives redelivery', () => {
     const { orchestrator, store } = await boot([ReviewWorkflow]);
     await firstValueFrom(store.create());
     const last = docEvent('doc.sync', 's-1', { attempt: 2 });
-    await expect(consumeWith(orchestrator)(last)).rejects.toThrow('search index unavailable');
+    await expect(consumeWith(orchestrator)(last)).rejects.toMatchObject({
+      name: 'RetryExhaustedException',
+      cause: expect.objectContaining({ message: expect.stringContaining('search index unavailable') }),
+    });
     expect((await firstValueFrom(store.load('doc-1')))?.state).toBe('failed');
     await expect(consumeWith(orchestrator)(last)).rejects.toBeInstanceOf(RetryExhaustedException);
     const { channel, delivery, consumeOne } = rabbit(last, consumeWith(orchestrator));
@@ -404,7 +407,29 @@ describe('(b) lease renewal and handler timeout', () => {
     }
     const { orchestrator, store } = await boot([IndexWorkflow], new FixedLeaseStore());
     await firstValueFrom(store.create());
-    await expect(firstValueFrom(orchestrator.transit(docEvent('doc.index')))).rejects.toThrow('renew()');
+    await expect(firstValueFrom(orchestrator.transit(docEvent('doc.index')))).rejects.toMatchObject({
+      cause: expect.objectContaining({ message: expect.stringContaining('renew()') }),
+    });
+  });
+
+  test('a heartbeat the store cannot answer releases the claim without failing the entity', async () => {
+    const unavailable = new Error('Lease store unavailable');
+    class UnreachableLeaseStore extends DocStore {
+      override claimTransition(urn: string | number, eventId: string): Observable<TransitionClaim<Doc, string>> {
+        return super
+          .claimTransition(urn, eventId)
+          .pipe(
+            map((claim) =>
+              claim.kind === 'acquired' ? { ...claim, renew: () => throwError(() => unavailable) } : claim,
+            ),
+          );
+      }
+    }
+    const { orchestrator, store } = await boot([IndexWorkflow], new UnreachableLeaseStore());
+    await firstValueFrom(store.create());
+    await expect(firstValueFrom(orchestrator.transit(docEvent('doc.index')))).rejects.toBe(unavailable);
+    expect((await firstValueFrom(store.load('doc-1')))?.state).toBe('draft');
+    await expect(firstValueFrom(store.claimTransition('doc-1', 'probe'))).resolves.toMatchObject({ kind: 'acquired' });
   });
 });
 

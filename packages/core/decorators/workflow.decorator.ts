@@ -1,4 +1,4 @@
-import type { WorkflowDefinition } from '@/core';
+import type { WorkflowDefinition } from '../types';
 
 /** @internal Metadata key for the workflow definition on a class. */
 export const WORKFLOW_DEFINITION_KEY = 'workflow:definition';

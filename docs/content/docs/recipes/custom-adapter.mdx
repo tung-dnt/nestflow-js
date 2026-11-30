@@ -29,7 +29,7 @@ For a custom Node transport, subscribe to `processWorkflowMessage(orchestrator, 
 
 If the runtime owns checkpointing and backoff, implement `executeTransit` with `firstValueFrom(orchestrator.transitAttempt(event))`. Schedule a new attempt only for a `retry` result, after waiting `delayMs`. Keep `eventId` unchanged and increment `attempt`. See the [Durable Lambda adapter](/docs/plugins/durable-lambda) for checkpointed attempts.
 
-On the last attempt, a handler failure commits the configured failed state and its exhaustion receipt before the error propagates. Do not catch and retry thrown errors. Validation, guard, claim, storage, and post-commit errors are not handler retry signals. For HTTP, preserve the `409 Conflict` response when another transition holds the entity's claim.
+On the last attempt, a handler failure commits the configured failed state and its exhaustion receipt, then throws `RetryExhaustedException` with the handler error as its `cause`. Do not catch and retry thrown errors. Validation, guard, claim, storage, and post-commit errors are not handler retry signals. For HTTP, preserve the `409 Conflict` response when another transition holds the entity's claim.
 
 To pause an idle entity with a deadline, deliver the result's `timeoutEvent` after `timeout` passes. Its `eventId` is derived, so a repeated delivery replays the receipt. The orchestrator throws `StaleTimeoutException` when the entity has already left the idle state. Treat that as a dropped event, not a failure.
 
