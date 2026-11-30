@@ -16,7 +16,12 @@ const db = new pg.Client({ connectionString: scopedUrl.href });
 const directory = mkdtempSync(join(tmpdir(), 'nestflow-broker-'));
 
 function worker(script, expectedSignal = null) {
-  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '--eval',
+      `
     import assert from 'node:assert/strict';
     import { readFileSync, writeFileSync } from 'node:fs';
     import { join } from 'node:path';
@@ -25,7 +30,8 @@ function worker(script, expectedSignal = null) {
     import { closeApp, consume, createOrder } from './dist/app.js';
     import { PostgresOrderStore } from './dist/store.js';
     // The broker adapters acknowledge only after this resolves.
-    const deliver = (message, publish) => deliverWorkflowMessage(consume, publish, message);
+    const deliver = (message, publish) =>
+      deliverWorkflowMessage(consume, publish, () => Promise.reject(new Error('Unexpected retry')), message);
 
     const directory = process.env.NESTFLOW_SMOKE_DIR;
     const read = (name) => JSON.parse(readFileSync(join(directory, name), 'utf8'));
@@ -39,12 +45,15 @@ function worker(script, expectedSignal = null) {
     } finally {
       await closeApp();
     }
-  `], {
-    cwd: new URL('../', import.meta.url),
-    env: { ...process.env, DATABASE_URL: scopedUrl.href, NESTFLOW_SMOKE_DIR: directory },
-    encoding: 'utf8',
-    timeout: 15_000,
-  });
+  `,
+    ],
+    {
+      cwd: new URL('../', import.meta.url),
+      env: { ...process.env, DATABASE_URL: scopedUrl.href, NESTFLOW_SMOKE_DIR: directory },
+      encoding: 'utf8',
+      timeout: 15_000,
+    },
+  );
   if (result.error) throw result.error;
   const diagnostic = result.stdout + result.stderr;
   assert.equal(result.signal, expectedSignal, diagnostic);
@@ -57,25 +66,31 @@ function read(name) {
 }
 
 async function status(urn) {
-  const { rows: [order] } = await db.query('SELECT status FROM workflow_orders WHERE id = $1', [urn]);
+  const {
+    rows: [order],
+  } = await db.query('SELECT status FROM workflow_orders WHERE id = $1', [urn]);
   return order?.status;
 }
 
 async function verify() {
   // Crash after commit, before the continuation is published or the message is acknowledged.
-  const submit = worker(`
+  const submit = worker(
+    `
     const [urn, otherUrn] = await Promise.all([createOrder(), createOrder()]);
     assert.notEqual(urn, otherUrn);
     const event = { event: 'order.submit', urn, eventId: 'smoke-submit', attempt: 0 };
     write('input.json', event);
     await consume(event);
     await crash();
-  `, 'SIGKILL');
+  `,
+    'SIGKILL',
+  );
   const input = read('input.json');
   assert.equal(await status(input.urn), 'submitted');
 
   // The broker redelivers. Crash after publishing the continuation, before acknowledging.
-  const firstPublish = worker(`
+  const firstPublish = worker(
+    `
     const input = read('input.json');
     const store = new PostgresOrderStore();
     try {
@@ -97,7 +112,9 @@ async function verify() {
       write('first-publish.json', event);
       await crash();
     });
-  `, 'SIGKILL');
+  `,
+    'SIGKILL',
+  );
   const firstEvent = read('first-publish.json');
   assert.equal(firstEvent.event, 'order.finish');
   assert.equal(firstEvent.urn, input.urn);
@@ -125,7 +142,9 @@ try {
   await admin.query(`CREATE SCHEMA ${schema}`);
   try {
     await db.connect();
-    const { rows: [scope] } = await db.query('SELECT current_schema()');
+    const {
+      rows: [scope],
+    } = await db.query('SELECT current_schema()');
     assert.equal(scope.current_schema, schema);
     await db.query(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
     await verify();

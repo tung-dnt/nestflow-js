@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { setTimeout } from 'node:timers/promises';
 import { PubSub } from '@google-cloud/pubsub';
 import { createGcpPubSubAdapter } from 'nestflow-js/adapter';
 import { closeApp, consume } from './app.js';
@@ -8,10 +9,16 @@ const subscription = process.env.PUBSUB_SUBSCRIPTION;
 if (!topicName || !subscription) throw new Error('Set PUBSUB_TOPIC and the full PUBSUB_SUBSCRIPTION name');
 
 const pubsub = new PubSub();
+const topic = pubsub.topic(topicName, { gaxOpts: { timeout: 5_000, retry: null } });
 const { consumePush } = createGcpPubSubAdapter({
-  topic: pubsub.topic(topicName, { gaxOpts: { timeout: 5_000, retry: null } }),
+  topic,
   subscription,
   consume,
+  // shortcut: Pub/Sub has no per-message delay, so this holds the push open until the delay passes; a crash redelivers the original. Set the ack deadline above the longest delay, or use Cloud Tasks for longer ones.
+  publishDelayed: async (event, delayMs) => {
+    await setTimeout(delayMs);
+    await topic.publishMessage({ data: Buffer.from(JSON.stringify(event)) });
+  },
 });
 const decoder = new TextDecoder('utf-8', { fatal: true });
 

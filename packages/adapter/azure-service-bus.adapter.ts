@@ -1,5 +1,10 @@
 import type { IWorkflowEvent } from '@/core';
-import { deliverWorkflowMessage, type WorkflowConsumer } from './broker-delivery';
+import {
+  deliverWorkflowMessage,
+  isPermanentDeliveryError,
+  type PublishDelayed,
+  type WorkflowConsumer,
+} from './broker-delivery';
 
 export interface AzureServiceBusAdapterOptions {
   /** An app-owned ServiceBusSender for workflow messages. */
@@ -9,6 +14,10 @@ export interface AzureServiceBusAdapterOptions {
   queueName: string;
   /** Resolves the transition result; the adapter publishes a continuation before the host completes the message. */
   consume: WorkflowConsumer;
+  /** Deliver a retry or deferred event after a delay, e.g. `sender.scheduleMessages(message, enqueueTime)`. */
+  publishDelayed: PublishDelayed;
+  /** Store a message that redelivery cannot fix, e.g. send it to an app-owned dead-letter queue. The host then completes it. */
+  deadLetter: (message: unknown, error: unknown) => Promise<void>;
 }
 
 export interface AzureServiceBusAdapter {
@@ -28,6 +37,8 @@ export function createAzureServiceBusAdapter({
   connection,
   queueName,
   consume,
+  publishDelayed,
+  deadLetter,
 }: AzureServiceBusAdapterOptions): AzureServiceBusAdapter {
   const decoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -36,10 +47,15 @@ export function createAzureServiceBusAdapter({
   }
 
   async function handler(message: unknown): Promise<void> {
-    const body = Buffer.isBuffer(message) ? decoder.decode(message) : message;
-    const raw: unknown = typeof body === 'string' ? JSON.parse(body) : body;
-    // The host completes on success and redelivers failures up to the queue's MaxDeliveryCount.
-    await deliverWorkflowMessage(consume, publish, raw);
+    try {
+      const body = Buffer.isBuffer(message) ? decoder.decode(message) : message;
+      const raw: unknown = typeof body === 'string' ? JSON.parse(body) : body;
+      await deliverWorkflowMessage(consume, publish, publishDelayed, raw);
+    } catch (error) {
+      // The host completes on success and redelivers failures up to the queue's MaxDeliveryCount.
+      if (!isPermanentDeliveryError(error)) throw error;
+      await deadLetter(message, error);
+    }
   }
 
   return { publish, trigger: { connection, queueName, cardinality: 'one', autoCompleteMessages: true, handler } };

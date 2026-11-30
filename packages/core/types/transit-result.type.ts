@@ -25,3 +25,6 @@ export type TransitResult = (
   | { status: 'continued'; nextEvent: IWorkflowEvent }
   | { status: 'no_transition'; state: string | number; timeout?: Duration; output?: unknown }
 ) & { history?: WorkflowHistoryEntry };
+
+/** A handler attempt failed with budget left: deliver the same `eventId` with `attempt + 1` after `delayMs`. */
+export type RetryRequest = { status: 'retry'; delayMs: number };

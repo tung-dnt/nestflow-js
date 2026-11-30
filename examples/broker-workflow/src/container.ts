@@ -11,6 +11,7 @@ async function run(): Promise<void> {
   if (!url) throw new Error('Set AMQP_URL');
   const queue = process.env.RABBITMQ_QUEUE ?? 'nestflow-workflow';
   const deadLetterQueue = `${queue}.dead-letter`;
+  const delayQueue = `${queue}.delay`;
   const connection = await amqp.connect(url, { timeout: 10_000 });
   let connectionClosed = false;
   connection.on('close', () => {
@@ -32,7 +33,20 @@ async function run(): Promise<void> {
       deadLetterExchange: '',
       deadLetterRoutingKey: deadLetterQueue,
     });
-    const { consumeOne, publish } = createRabbitMQAdapter({ channel, consume, queue });
+    // Expired messages dead-letter from the wait queue back to the work queue.
+    await channel.assertQueue(delayQueue, { durable: true, deadLetterExchange: '', deadLetterRoutingKey: queue });
+    // shortcut: per-message TTL expires only at the queue head, so a long delay holds back shorter ones; use the delayed-message plugin or one wait queue per delay when that matters.
+    // The example targets ES2022, which has no Promise.withResolvers.
+    const publishDelayed = (event: unknown, delayMs: number) =>
+      new Promise<void>((resolve, reject) => {
+        channel.sendToQueue(
+          delayQueue,
+          Buffer.from(JSON.stringify(event)),
+          { persistent: true, contentType: 'application/json', expiration: String(delayMs) },
+          (error) => (error ? reject(error) : resolve()),
+        );
+      });
+    const { consumeOne, publish } = createRabbitMQAdapter({ channel, consume, queue, publishDelayed });
 
     if (mode === 'seed') {
       const event = { urn: await createOrder(), eventId: randomUUID(), event: 'order.submit', attempt: 0 };

@@ -16,7 +16,7 @@ import {
   type WorkflowTelemetry,
 } from '@/core';
 import { UnretriableException } from '@/exception';
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { afterEach, describe, expect, test } from 'vite-plus/test';
 
@@ -180,7 +180,7 @@ describe('Workflow runtime adapters', () => {
     expect(submitted).toEqual([]);
   });
 
-  test('propagates a busy claim without applying handler retries', async () => {
+  test('defers a busy claim as a redelivery without applying handler retries', async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const { orchestrator, submitted, traces } = await createWorkflow({
@@ -193,9 +193,11 @@ describe('Workflow runtime adapters', () => {
     try {
       await Promise.race([started.promise, running]);
       const competing = { ...submit, eventId: 'submit-competing' };
-      await expect(firstValueFrom(processWorkflowMessage(orchestrator, competing))).rejects.toBeInstanceOf(
-        ConflictException,
-      );
+      await expect(firstValueFrom(processWorkflowMessage(orchestrator, competing))).resolves.toEqual({
+        status: 'retry',
+        nextEvent: { ...competing, redelivery: 1 },
+        delayMs: 1000,
+      });
       expect(traces.map(({ attempt, outcome }) => ({ attempt, outcome }))).toEqual([{ attempt: 0, outcome: 'error' }]);
     } finally {
       release.resolve();
@@ -224,7 +226,7 @@ describe('Workflow runtime adapters', () => {
     expect(submitted).toEqual([submit.eventId, submit.eventId]);
   });
 
-  test('uses the decorator retry budget with the same eventId and fresh entity state on each attempt', async () => {
+  test('carries the retry budget across deliveries with the same eventId and fresh entity state', async () => {
     const finalFailure = new Error('Gateway still unavailable');
     let attempts = 0;
     const { orchestrator, store, submitted, traces } = await createWorkflow({
@@ -234,9 +236,13 @@ describe('Workflow runtime adapters', () => {
       },
     });
 
-    await expect(firstValueFrom(processWorkflowMessage(orchestrator, { ...submit, attempt: 99 }))).rejects.toBe(
-      finalFailure,
-    );
+    const first = await firstValueFrom(processWorkflowMessage(orchestrator, submit));
+    expect(first).toEqual({ status: 'retry', nextEvent: { ...submit, attempt: 1 }, delayMs: 1 });
+    if (first.status !== 'retry') throw new Error('Expected a retry');
+    const second = await firstValueFrom(processWorkflowMessage(orchestrator, first.nextEvent));
+    expect(second).toEqual({ status: 'retry', nextEvent: { ...submit, attempt: 2 }, delayMs: 1 });
+    if (second.status !== 'retry') throw new Error('Expected a retry');
+    await expect(firstValueFrom(processWorkflowMessage(orchestrator, second.nextEvent))).rejects.toBe(finalFailure);
     expect(traces.map(({ attempt, outcome }) => ({ attempt, outcome }))).toEqual([
       { attempt: 0, outcome: 'retry' },
       { attempt: 1, outcome: 'retry' },

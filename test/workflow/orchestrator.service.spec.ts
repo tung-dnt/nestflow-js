@@ -532,7 +532,7 @@ describe('Workflow transition regressions', () => {
     });
 
     test.each([
-      { error: new Error('ECONNRESET'), result: { status: 'retry' } },
+      { error: new Error('ECONNRESET'), result: { status: 'retry', delayMs: 1000 } },
       { error: new UnretriableException('Card declined'), result: { status: 'final', state: 'failed' } },
     ])('logs the handler error behind a $result.status result', async ({ error, result }) => {
       const { app, event, orchestrator } = await createWorkflow({
@@ -544,7 +544,7 @@ describe('Workflow transition regressions', () => {
       const warn = vi.spyOn(Logger.prototype, 'warn');
 
       try {
-        expect(await firstValueFrom(orchestrator.transitAttempt(event, true))).toEqual(result);
+        expect(await firstValueFrom(orchestrator.transitAttempt(event))).toEqual(result);
         expect(warn).toHaveBeenCalledWith(
           expect.any(String),
           expect.objectContaining({
@@ -565,7 +565,7 @@ describe('Workflow transition regressions', () => {
       });
       await app.init();
 
-      expect(await firstValueFrom(orchestrator.transitAttempt(event, true))).toEqual({ status: 'retry' });
+      expect(await firstValueFrom(orchestrator.transitAttempt(event))).toEqual({ status: 'retry', delayMs: 1000 });
     });
 
     test('reports an entity service that drops the history entry at commit', async () => {
@@ -617,7 +617,7 @@ describe('Workflow transition regressions', () => {
       );
       await app.init();
 
-      expect(await firstValueFrom(orchestrator.transitAttempt(event, true))).toEqual({ status: 'retry' });
+      expect(await firstValueFrom(orchestrator.transitAttempt(event))).toEqual({ status: 'retry', delayMs: 1000 });
     });
 
     test('rejects an eventId already used for a different event on the entity', async () => {

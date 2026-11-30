@@ -1,7 +1,10 @@
 import type { IWorkflowEvent } from '@/core';
-import { UnknownWorkflowEventException } from '@/exception/unknown-workflow-event.exception';
-import { deliverWorkflowMessage, type WorkflowConsumer } from './broker-delivery';
-import { InvalidWorkflowMessageError } from './message-workflow.adapter';
+import {
+  deliverWorkflowMessage,
+  isPermanentDeliveryError,
+  type PublishDelayed,
+  type WorkflowConsumer,
+} from './broker-delivery';
 
 export interface GcpPubSubAdapterOptions {
   /** An app-owned @google-cloud/pubsub Topic for workflow messages. */
@@ -10,6 +13,8 @@ export interface GcpPubSubAdapterOptions {
   subscription: string;
   /** Resolves the transition result; the adapter publishes a continuation before it acknowledges. */
   consume: WorkflowConsumer;
+  /** Deliver a retry or deferred event after a delay; Pub/Sub has no per-message delay, so use Cloud Tasks or similar. */
+  publishDelayed: PublishDelayed;
 }
 
 export interface GcpPubSubAdapter {
@@ -21,7 +26,12 @@ export interface GcpPubSubAdapter {
 const INVALID_BASE64 = /[^A-Za-z0-9+/=]|=[^=]|={3}/;
 
 /** Decode wrapped Pub/Sub push deliveries and publish through an app-owned topic. */
-export function createGcpPubSubAdapter({ topic, subscription, consume }: GcpPubSubAdapterOptions): GcpPubSubAdapter {
+export function createGcpPubSubAdapter({
+  topic,
+  subscription,
+  consume,
+  publishDelayed,
+}: GcpPubSubAdapterOptions): GcpPubSubAdapter {
   const decoder = new TextDecoder('utf-8', { fatal: true });
 
   async function publish(event: IWorkflowEvent<unknown>): Promise<void> {
@@ -52,9 +62,9 @@ export function createGcpPubSubAdapter({ topic, subscription, consume }: GcpPubS
       return 400;
     }
     try {
-      await deliverWorkflowMessage(consume, publish, raw);
+      await deliverWorkflowMessage(consume, publish, publishDelayed, raw);
     } catch (error) {
-      if (error instanceof InvalidWorkflowMessageError || error instanceof UnknownWorkflowEventException) return 400;
+      if (isPermanentDeliveryError(error)) return 400;
       throw error;
     }
     return 204;

@@ -26,4 +26,6 @@ export interface IWorkflowEvent<T = any> {
   payload?: T | object | string;
   /** Zero-based retry attempt counter, managed by the adapter. */
   attempt: number;
+  /** Times a broker adapter deferred this event because the entity was busy, missing or in another state. */
+  redelivery?: number;
 }

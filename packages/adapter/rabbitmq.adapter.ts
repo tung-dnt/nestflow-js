@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { IWorkflowEvent } from '@/core';
-import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
-import { UnknownWorkflowEventException } from '@/exception/unknown-workflow-event.exception';
-import { deliverWorkflowMessage, type WorkflowConsumer } from './broker-delivery';
-import { InvalidWorkflowMessageError } from './message-workflow.adapter';
+import {
+  deliverWorkflowMessage,
+  isPermanentDeliveryError,
+  type PublishDelayed,
+  type WorkflowConsumer,
+} from './broker-delivery';
 
 interface RabbitMQDelivery {
   content: Buffer;
@@ -28,6 +30,8 @@ export interface RabbitMQAdapterOptions<Delivery extends RabbitMQDelivery> {
   queue: string;
   /** Resolves the transition result; the adapter publishes a continuation before it acknowledges. */
   consume: WorkflowConsumer;
+  /** Deliver a retry or deferred event to `queue` after a delay, e.g. via a TTL wait queue that dead-letters back. */
+  publishDelayed: PublishDelayed;
 }
 
 export interface RabbitMQAdapter {
@@ -40,6 +44,7 @@ export function createRabbitMQAdapter<Delivery extends RabbitMQDelivery>({
   channel,
   queue,
   consume,
+  publishDelayed,
 }: RabbitMQAdapterOptions<Delivery>): RabbitMQAdapter {
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const pending = new Map<string, () => void>();
@@ -79,12 +84,9 @@ export function createRabbitMQAdapter<Delivery extends RabbitMQDelivery>({
     }
 
     try {
-      await deliverWorkflowMessage(consume, publish, raw);
+      await deliverWorkflowMessage(consume, publish, publishDelayed, raw);
     } catch (error) {
-      const deadLetter =
-        error instanceof InvalidWorkflowMessageError ||
-        error instanceof UnknownWorkflowEventException ||
-        error instanceof RetryExhaustedException;
+      const deadLetter = isPermanentDeliveryError(error);
       channel.reject(message, !deadLetter);
       if (!deadLetter) throw error;
       return true;

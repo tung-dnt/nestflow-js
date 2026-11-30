@@ -9,23 +9,20 @@ import {
   type IWorkflowEntity,
   type IWorkflowHandler,
   type TDefaultHandler,
+  RetryBackoff,
+  type RetryRequest,
   type TransitResult,
   type TransitionCompletion,
   type TransitionReceipt,
 } from '@/core';
+import { EntityBusyException } from '@/exception/entity-busy.exception';
+import { EntityNotFoundException } from '@/exception/entity-not-found.exception';
+import { NoMatchingTransitionException } from '@/exception/no-matching-transition.exception';
 import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
 import { UnretriableException } from '@/exception/unretriable.exception';
 import { UnknownWorkflowEventException } from '@/exception/unknown-workflow-event.exception';
 import { WorkflowCancelledException } from '@/exception/workflow-cancelled.exception';
-import {
-  BadRequestException,
-  ConflictException,
-  Inject,
-  Injectable,
-  Logger,
-  Optional,
-  type OnModuleInit,
-} from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional, type OnModuleInit } from '@nestjs/common';
 import { DiscoveryService, ModuleRef } from '@nestjs/core';
 import { createHash } from 'node:crypto';
 import { defer, firstValueFrom, type Observable } from 'rxjs';
@@ -152,14 +149,6 @@ export class OrchestratorService implements OnModuleInit {
     this.logger.log(`StateRouter initialized with ${this.routes.size} routes: `, Array.from(this.routes.keys()));
   }
 
-  /**
-   * Returns the retry configuration attached to the handler for a given event,
-   * or `undefined` if the handler has no `@WithRetry()` decorator.
-   */
-  getRetryConfig(event: string): IBackoffRetryConfig | undefined {
-    return this.routes.get(event)?.retryConfig;
-  }
-
   /** Request persisted cancellation on subscription. */
   requestCancellation(event: string, urn: string | number): Observable<boolean> {
     return defer(() => {
@@ -173,27 +162,31 @@ export class OrchestratorService implements OnModuleInit {
 
   /** Execute one attempt per subscription. Direct callers do not schedule handler retries. */
   transit(params: IWorkflowEvent): Observable<TransitResult> {
-    return this.transitAttempt(params, false);
+    return defer(
+      () => (this.routes.get(params.event)?.owner ?? this).traceAttempt(params, false) as Promise<TransitResult>,
+    );
   }
 
-  /** Execute one attempt per subscription. Only handler errors can request a retry. */
-  transitAttempt(params: IWorkflowEvent, canRetry: false): Observable<TransitResult>;
-  transitAttempt(params: IWorkflowEvent, canRetry: boolean): Observable<TransitResult | { status: 'retry' }>;
-  transitAttempt(params: IWorkflowEvent, canRetry: boolean): Observable<TransitResult | { status: 'retry' }> {
-    return defer(() => (this.routes.get(params.event)?.owner ?? this).traceAttempt(params, canRetry));
+  /**
+   * Execute one attempt per subscription. When the handler's `@WithRetry` budget has another attempt
+   * after `params.attempt`, a handler error emits a {@link RetryRequest}; the caller delivers the same
+   * `eventId` with `attempt + 1` after `delayMs`. The last attempt commits the failed state.
+   */
+  transitAttempt(params: IWorkflowEvent): Observable<TransitResult | RetryRequest> {
+    return defer(() => (this.routes.get(params.event)?.owner ?? this).traceAttempt(params, true));
   }
 
-  private async traceAttempt(params: IWorkflowEvent, canRetry: boolean): Promise<TransitResult | { status: 'retry' }> {
+  private async traceAttempt(params: IWorkflowEvent, retries: boolean): Promise<TransitResult | RetryRequest> {
     const route = this.routes.get(params.event);
     const telemetry = this.telemetry;
-    if (!telemetry) return this.executeAttempt(params, canRetry, route);
+    if (!telemetry) return this.executeAttempt(params, retries, route);
 
     const context = route && { workflow: route.definition.name, event: params.event, attempt: params.attempt };
     const startedAtMs = Date.now();
     const start = performance.now();
     let outcome: TransitionTrace['outcome'] = 'error';
     try {
-      const result = await this.executeAttempt(params, canRetry, route, context);
+      const result = await this.executeAttempt(params, retries, route, context);
       outcome = result.status;
       if (context && outcome === 'retry') {
         this.sendTelemetry(() => telemetry.log({ ...context, kind: 'retry_requested' }));
@@ -216,26 +209,27 @@ export class OrchestratorService implements OnModuleInit {
 
   private async executeAttempt(
     params: IWorkflowEvent,
-    canRetry: boolean,
+    retries: boolean,
     route: IWorkflowDefaultRoute | undefined,
     context?: TransitionTelemetryContext,
-  ): Promise<TransitResult | { status: 'retry' }> {
+  ): Promise<TransitResult | RetryRequest> {
     const { urn, payload, event, eventId } = params;
     if (typeof eventId !== 'string' || !eventId.trim()) {
       throw new BadRequestException('A stable workflow eventId is required');
     }
 
     if (!route) throw new UnknownWorkflowEventException(event);
-    const { definition, instance, defaultHandler, entityService, handlerName, handler, logger } = route;
+    const { definition, instance, defaultHandler, entityService, handlerName, handler, logger, retryConfig } = route;
+    const canRetry = retries && retryConfig !== undefined && params.attempt + 1 < retryConfig.maxAttempts;
     const router = this.routerHelperFactory.create(event, entityService, definition);
     logger.log(`Handling workflow event ${event}`, { urn, eventId, handler: handlerName });
 
     const claim = await firstValueFrom(entityService.claimTransition(urn, eventId));
-    if (claim.kind === 'missing') throw new BadRequestException('Entity not found', String(urn));
+    if (claim.kind === 'missing') throw new EntityNotFoundException(urn);
     if (claim.kind === 'cancelled') throw new WorkflowCancelledException();
     if (claim.kind === 'busy') {
       if (context) this.sendTelemetry(() => this.telemetry?.log({ ...context, kind: 'claim_busy' }));
-      throw new ConflictException(`Entity ${urn} already has a transition in progress`);
+      throw new EntityBusyException(urn);
     }
 
     let receipt: TransitionReceipt<unknown>;
@@ -267,7 +261,7 @@ export class OrchestratorService implements OnModuleInit {
             };
           }
           await defaultHandler?.call(instance, entity, event, payload);
-          throw new BadRequestException(`No matched transition for event: ${event}, status: ${state}`);
+          throw new NoMatchingTransitionException(event, state);
         }
 
         const args = await router.buildParamDecorators(entity, payload, instance, handlerName, eventId);
@@ -287,7 +281,10 @@ export class OrchestratorService implements OnModuleInit {
           });
           if (outcome === 'retry') {
             failure = { cause };
-            return { status: 'retry' };
+            return {
+              status: 'retry',
+              delayMs: retryConfig ? RetryBackoff.calculateDelay(params.attempt, retryConfig) : 0,
+            };
           }
           completion = { kind: outcome };
           handlerFailure = { cause };

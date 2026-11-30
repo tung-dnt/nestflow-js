@@ -1,13 +1,68 @@
-import { concatMap, defer, EMPTY, expand, filter, of, take, timer, type Observable } from 'rxjs';
-import { RetryBackoff, type IWorkflowEvent, type OrchestratorService, type TransitResult } from '@/core';
+import {
+  catchError,
+  concatMap,
+  defer,
+  EMPTY,
+  expand,
+  filter,
+  map,
+  of,
+  take,
+  throwError,
+  timer,
+  type Observable,
+} from 'rxjs';
+import type { IWorkflowEvent, OrchestratorService, TransitResult } from '@/core';
+import { EntityBusyException } from '@/exception/entity-busy.exception';
+import { EntityNotFoundException } from '@/exception/entity-not-found.exception';
+import { NoMatchingTransitionException } from '@/exception/no-matching-transition.exception';
+import { RedeliveryExhaustedException } from '@/exception/redelivery-exhausted.exception';
 import { BadRequestException } from '@nestjs/common';
 
 /** The broker message is malformed, rather than rejected by the workflow engine. */
 export class InvalidWorkflowMessageError extends BadRequestException {}
 
-/** Process one logical transition from a decoded broker message. The producer must supply its stable eventId. */
-export function processWorkflowMessage(orchestrator: OrchestratorService, raw: unknown): Observable<TransitResult> {
-  return defer(() => executeTransition(orchestrator, parseMessage(raw)));
+/** `retry`: publish `nextEvent` after `delayMs`, then acknowledge the original. */
+export type WorkflowMessageResult = TransitResult | { status: 'retry'; nextEvent: IWorkflowEvent; delayMs: number };
+
+// shortcut: fixed deferral policy (1 s doubling to 60 s, 8 deferrals ≈ 3 min), make it an option when a host needs longer.
+const MAX_REDELIVERIES = 8;
+
+/**
+ * Process one attempt from a decoded broker message. The producer must supply its stable eventId.
+ * A handler retry returns the same eventId with the next `attempt`, so backoff never holds the broker lock.
+ * A busy entity, a missing entity or an unmatched transition returns a deferred copy with the next `redelivery`;
+ * after {@link MAX_REDELIVERIES} the message fails with {@link RedeliveryExhaustedException}.
+ */
+export function processWorkflowMessage(
+  orchestrator: OrchestratorService,
+  raw: unknown,
+): Observable<WorkflowMessageResult> {
+  return defer(() => {
+    const event = parseMessage(raw);
+    return orchestrator.transitAttempt(event).pipe(
+      map((result): WorkflowMessageResult =>
+        result.status === 'retry'
+          ? { status: 'retry', nextEvent: { ...event, attempt: event.attempt + 1 }, delayMs: result.delayMs }
+          : result,
+      ),
+      catchError((error: unknown) => {
+        const transient =
+          error instanceof EntityBusyException ||
+          error instanceof EntityNotFoundException ||
+          error instanceof NoMatchingTransitionException;
+        if (!transient) return throwError(() => error);
+        const redelivery = event.redelivery ?? 0;
+        if (redelivery >= MAX_REDELIVERIES)
+          return throwError(() => new RedeliveryExhaustedException(event.event, error));
+        return of<WorkflowMessageResult>({
+          status: 'retry',
+          nextEvent: { ...event, redelivery: redelivery + 1 },
+          delayMs: Math.min(1000 * 2 ** redelivery, 60_000),
+        });
+      }),
+    );
+  });
 }
 
 function parseMessage(raw: unknown): IWorkflowEvent<unknown> {
@@ -25,12 +80,21 @@ function parseMessage(raw: unknown): IWorkflowEvent<unknown> {
   if ((typeof urn !== 'string' || !urn.trim()) && (typeof urn !== 'number' || !Number.isFinite(urn))) {
     throw new InvalidWorkflowMessageError('A workflow entity urn is required');
   }
+  const attempt = Object.hasOwn(raw, 'attempt') ? raw.attempt : 0;
+  if (typeof attempt !== 'number' || !Number.isSafeInteger(attempt) || attempt < 0) {
+    throw new InvalidWorkflowMessageError('A workflow attempt must be a non-negative integer');
+  }
+  const redelivery = Object.hasOwn(raw, 'redelivery') ? raw.redelivery : 0;
+  if (typeof redelivery !== 'number' || !Number.isSafeInteger(redelivery) || redelivery < 0) {
+    throw new InvalidWorkflowMessageError('A workflow redelivery count must be a non-negative integer');
+  }
   return {
     event,
     eventId,
     urn,
     payload: Object.hasOwn(raw, 'payload') ? raw.payload : undefined,
-    attempt: 0,
+    attempt,
+    ...(redelivery > 0 && { redelivery }),
   };
 }
 
@@ -43,30 +107,27 @@ export function runInProcess(
   orchestrator: OrchestratorService,
   event: IWorkflowEvent<unknown>,
 ): Observable<Exclude<TransitResult, { status: 'continued' }>> {
-  return defer(() => executeTransition(orchestrator, { ...event, attempt: 0 })).pipe(
-    expand((result) => (result.status === 'continued' ? executeTransition(orchestrator, result.nextEvent) : EMPTY)),
+  return defer(() => attemptInProcess(orchestrator, event)).pipe(
+    expand((result) => (result.status === 'continued' ? attemptInProcess(orchestrator, result.nextEvent) : EMPTY)),
     filter((result) => result.status !== 'continued'),
     take(1),
   );
 }
 
-function executeTransition(
+/** In-process retries wait in memory: there is no broker to hand the next attempt to. */
+function attemptInProcess(
   orchestrator: OrchestratorService,
   event: IWorkflowEvent<unknown>,
 ): Observable<TransitResult> {
-  const retry = orchestrator.getRetryConfig(event.event);
-  if (!retry) return orchestrator.transitAttempt(event, false);
-
-  return orchestrator.transitAttempt(event, event.attempt + 1 < retry.maxAttempts).pipe(
-    expand((result, index) => {
-      if (result.status !== 'retry') return EMPTY;
-      const attempt = event.attempt + index + 1;
-      const delay = RetryBackoff.calculateDelay(attempt - 1, retry);
-      return (delay > 0 ? timer(delay) : of(0)).pipe(
-        concatMap(() => orchestrator.transitAttempt({ ...event, attempt }, attempt + 1 < retry.maxAttempts)),
-      );
-    }),
-    filter((result) => result.status !== 'retry'),
-    take(1),
-  );
+  return orchestrator
+    .transitAttempt(event)
+    .pipe(
+      concatMap((result) =>
+        result.status === 'retry'
+          ? timer(result.delayMs).pipe(
+              concatMap(() => attemptInProcess(orchestrator, { ...event, attempt: event.attempt + 1 })),
+            )
+          : of(result),
+      ),
+    );
 }

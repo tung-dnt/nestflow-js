@@ -1,8 +1,8 @@
 import 'reflect-metadata';
 import { Module, type INestApplicationContext } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { processWorkflowMessage } from 'nestflow-js/adapter';
-import { OrchestratorService, WorkflowModule, type TransitResult } from 'nestflow-js/core';
+import { processWorkflowMessage, type WorkflowMessageResult } from 'nestflow-js/adapter';
+import { OrchestratorService, WorkflowModule } from 'nestflow-js/core';
 import { firstValueFrom } from 'rxjs';
 
 import { ORDER_ENTITY, OrderWorkflow } from './order.workflow.js';
@@ -41,8 +41,8 @@ function getApp() {
   return (app ??= startApp());
 }
 
-/** Run one transition. The transport adapter publishes a continuation before it acknowledges the message. */
-export async function consume(raw: unknown): Promise<TransitResult> {
+/** Run one attempt. The transport adapter publishes its continuation or delayed retry before it acknowledges. */
+export async function consume(raw: unknown): Promise<WorkflowMessageResult> {
   const { orchestrator } = await getApp();
   return firstValueFrom(processWorkflowMessage(orchestrator, raw));
 }

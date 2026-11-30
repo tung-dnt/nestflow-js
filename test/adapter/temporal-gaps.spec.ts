@@ -4,64 +4,34 @@
  * `test.todo` marks gaps with no API yet; write the body alongside the feature.
  */
 import {
+  createAzureServiceBusAdapter,
   createGcpPubSubAdapter,
   createRabbitMQAdapter,
   DurableLambdaEventHandler,
   InMemoryWorkflowEntity,
+  processWorkflowMessage,
   type RabbitMQChannel,
+  type WorkflowConsumer,
 } from '@/adapter';
-import { MockDurableContext, mockWithDurableExecution } from '../e2e/fixtures/mock-durable-context';
 import {
   Entity,
   OnEvent,
   OrchestratorService,
+  RetryStrategy,
+  WithRetry,
   Workflow,
   WorkflowModule,
   type IWorkflowEvent,
-  type TransitResult,
 } from '@/core';
-import { UnknownWorkflowEventException } from '@/exception';
-import { BadRequestException, ConflictException, type Provider } from '@nestjs/common';
+import { RedeliveryExhaustedException, RetryExhaustedException, UnknownWorkflowEventException } from '@/exception';
+import type { Provider } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { EventEmitter } from 'node:events';
 import { firstValueFrom, of, type Observable } from 'rxjs';
 import { afterEach, describe, expect, test, vi } from 'vite-plus/test';
+import { MockDurableContext, mockWithDurableExecution } from '../e2e/fixtures/mock-durable-context';
 
-const event = {
-  event: 'order.approve',
-  urn: 'order-123',
-  eventId: 'producer-event-123',
-  attempt: 0,
-  payload: {},
-} satisfies IWorkflowEvent<unknown>;
-const content = Buffer.from(JSON.stringify(event));
-const subscription = 'projects/test/subscriptions/orders';
-const unmatched = new BadRequestException('No matched transition for event: order.approve, status: pending');
-const missing = new BadRequestException('Entity not found', 'order-123');
-const busy = new ConflictException('Entity order-123 already has a transition in progress');
-const unknown = new UnknownWorkflowEventException('order.approve');
-
-type Delivery = { content: Buffer };
-type Channel = RabbitMQChannel<Delivery>;
-
-function rabbitConsumer(error: Error) {
-  const returned = new EventEmitter();
-  const channel = {
-    get: vi.fn<Channel['get']>().mockResolvedValue({ content }),
-    ack: vi.fn<Channel['ack']>(),
-    reject: vi.fn<Channel['reject']>(),
-    on: returned.on.bind(returned),
-    sendToQueue: vi.fn<Channel['sendToQueue']>().mockReturnValue(true),
-  } satisfies Channel;
-  const consume = vi.fn<(raw: unknown) => Promise<TransitResult>>().mockRejectedValue(error);
-  return { channel, consumeOne: createRabbitMQAdapter({ channel, queue: 'orders', consume }).consumeOne };
-}
-
-function gcpPush(error: Error) {
-  const consume = vi.fn<(raw: unknown) => Promise<TransitResult>>().mockRejectedValue(error);
-  const { consumePush } = createGcpPubSubAdapter({ topic: { publishMessage: vi.fn() }, subscription, consume });
-  return consumePush({ subscription, message: { data: content.toString('base64') } });
-}
+const subscription = 'projects/test/subscriptions/docs';
 
 type Doc = { id: string | number; state: string; version?: number };
 const docs = 'test.gaps.docs';
@@ -98,13 +68,40 @@ function docEvent(event: string, eventId = `${event}-1`, extra: Partial<IWorkflo
   return { event, urn: 'doc-1', eventId, attempt: 0, payload: {}, ...extra };
 }
 
+type Delivery = { content: Buffer };
+type Channel = RabbitMQChannel<Delivery>;
+
+/** A RabbitMQ adapter over one queued message, wired to the real orchestrator unless `consume` is given. */
+function rabbit(message: unknown, consume: WorkflowConsumer) {
+  const returned = new EventEmitter();
+  const delivery = { content: Buffer.from(JSON.stringify(message)) };
+  const channel = {
+    get: vi.fn<Channel['get']>().mockResolvedValue(delivery),
+    ack: vi.fn<Channel['ack']>(),
+    reject: vi.fn<Channel['reject']>(),
+    on: returned.on.bind(returned),
+    sendToQueue: vi.fn<Channel['sendToQueue']>().mockReturnValue(true),
+  } satisfies Channel;
+  const publishDelayed = vi.fn(async () => {});
+  const { consumeOne } = createRabbitMQAdapter({ channel, queue: 'docs', consume, publishDelayed });
+  return { channel, delivery, consumeOne, publishDelayed };
+}
+
+const consumeWith = (orchestrator: OrchestratorService) => (raw: unknown) =>
+  firstValueFrom(processWorkflowMessage(orchestrator, raw));
+
+function push(message: unknown) {
+  return { subscription, message: { data: Buffer.from(JSON.stringify(message)).toString('base64') } };
+}
+
 @Workflow<Doc, string, string>({
   name: 'ReviewWorkflow',
   entityService: docs,
-  states: { finals: ['published'], idles: ['review'], failed: 'failed' },
+  states: { finals: ['published', 'synced'], idles: ['review'], failed: 'failed' },
   transitions: [
     { from: ['draft'], to: 'review', event: 'doc.submit' },
     { from: ['draft'], to: 'checked', event: 'doc.check' },
+    { from: ['draft'], to: 'synced', event: 'doc.sync' },
     { from: ['review'], to: 'published', event: 'doc.publish' },
     {
       from: ['checked'],
@@ -116,6 +113,7 @@ function docEvent(event: string, eventId = `${event}-1`, extra: Partial<IWorkflo
 })
 class ReviewWorkflow {
   calls = 0;
+  syncs = 0;
 
   @OnEvent('doc.submit')
   async submit(@Entity() doc: Doc) {
@@ -130,45 +128,134 @@ class ReviewWorkflow {
   async publish() {
     return { url: '/docs/1' };
   }
+
+  @OnEvent('doc.sync')
+  @WithRetry({ handler: 'sync', maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 60_000 })
+  async sync() {
+    this.syncs++;
+    throw new Error('search index unavailable');
+  }
 }
 
 describe('(e) only permanent rejections skip redelivery', () => {
   test('RabbitMQ dead-letters an event no workflow handles', async () => {
-    const { channel, consumeOne } = rabbitConsumer(unknown);
+    const { orchestrator } = await boot([ReviewWorkflow]);
+    const { channel, delivery, consumeOne } = rabbit(docEvent('doc.unknown'), consumeWith(orchestrator));
     await expect(consumeOne()).resolves.toBe(true);
-    expect(channel.reject).toHaveBeenCalledExactlyOnceWith({ content }, false);
+    expect(channel.reject).toHaveBeenCalledExactlyOnceWith(delivery, false);
   });
 
   test.each([
-    ['an unmatched transition', unmatched],
-    ['a missing entity', missing],
-    ['a busy entity', busy],
-  ])('RabbitMQ requeues %s because an out-of-order event can succeed later', async (_, error) => {
-    const { channel, consumeOne } = rabbitConsumer(error);
-    await expect(consumeOne()).rejects.toBe(error);
-    expect(channel.reject).toHaveBeenCalledExactlyOnceWith({ content }, true);
+    ['an unmatched transition', 'doc.publish', true],
+    ['a missing entity', 'doc.submit', false],
+  ])('RabbitMQ defers %s with backoff and acknowledges the original', async (_, name, created) => {
+    const { orchestrator, store } = await boot([ReviewWorkflow]);
+    if (created) await firstValueFrom(store.create());
+    const message = docEvent(name, 'e-1', { redelivery: 2 });
+    const { channel, delivery, consumeOne, publishDelayed } = rabbit(message, consumeWith(orchestrator));
+    await expect(consumeOne()).resolves.toBe(true);
+    expect(publishDelayed).toHaveBeenCalledExactlyOnceWith({ ...message, redelivery: 3 }, 4000);
+    expect(channel.ack).toHaveBeenCalledExactlyOnceWith(delivery);
+    expect(channel.reject).not.toHaveBeenCalled();
   });
 
-  test('GCP Pub/Sub answers an event no workflow handles with 400', async () => {
-    await expect(gcpPush(unknown)).resolves.toBe(400);
+  test('RabbitMQ dead-letters an event deferred past the redelivery limit', async () => {
+    const { orchestrator, store } = await boot([ReviewWorkflow]);
+    await firstValueFrom(store.create());
+    const message = docEvent('doc.publish', 'e-1', { redelivery: 8 });
+    await expect(consumeWith(orchestrator)(message)).rejects.toBeInstanceOf(RedeliveryExhaustedException);
+    const { channel, delivery, consumeOne, publishDelayed } = rabbit(message, consumeWith(orchestrator));
+    await expect(consumeOne()).resolves.toBe(true);
+    expect(channel.reject).toHaveBeenCalledExactlyOnceWith(delivery, false);
+    expect(publishDelayed).not.toHaveBeenCalled();
   });
 
-  test.each([
-    ['an unmatched transition', unmatched],
-    ['a busy entity', busy],
-  ])('GCP Pub/Sub fails %s so Pub/Sub redelivers it', async (_, error) => {
-    await expect(gcpPush(error)).rejects.toBe(error);
+  test('a deferred event succeeds once the entity reaches its state', async () => {
+    const { orchestrator, store } = await boot([ReviewWorkflow]);
+    await firstValueFrom(store.create());
+    const early = await consumeWith(orchestrator)(docEvent('doc.publish'));
+    expect(early).toMatchObject({ status: 'retry', nextEvent: { redelivery: 1 }, delayMs: 1000 });
+    await firstValueFrom(orchestrator.transit(docEvent('doc.submit')));
+    if (early.status !== 'retry') throw new Error('Expected a deferral');
+    await expect(consumeWith(orchestrator)(early.nextEvent)).resolves.toMatchObject({ status: 'final' });
   });
 
-  test.todo('Azure Service Bus dead-letters an unknown event instead of burning MaxDeliveryCount');
-  test.todo('busy (409) and out-of-order redelivery is delayed, not immediate, so it cannot hot-loop');
+  test('GCP Pub/Sub answers 400 for an unknown event and 204 after deferring an early one', async () => {
+    const { orchestrator, store } = await boot([ReviewWorkflow]);
+    await firstValueFrom(store.create());
+    const publishDelayed = vi.fn(async () => {});
+    const { consumePush } = createGcpPubSubAdapter({
+      topic: { publishMessage: vi.fn() },
+      subscription,
+      consume: consumeWith(orchestrator),
+      publishDelayed,
+    });
+    await expect(consumePush(push(docEvent('doc.unknown')))).resolves.toBe(400);
+    await expect(consumePush(push(docEvent('doc.publish')))).resolves.toBe(204);
+    expect(publishDelayed).toHaveBeenCalledExactlyOnceWith({ ...docEvent('doc.publish'), redelivery: 1 }, 1000);
+  });
+
+  test('Azure Service Bus hands an unknown event to deadLetter and completes it', async () => {
+    const { orchestrator } = await boot([ReviewWorkflow]);
+    const deadLetter = vi.fn(async () => {});
+    const { trigger } = createAzureServiceBusAdapter({
+      sender: { sendMessages: vi.fn() },
+      connection: 'ServiceBusConnection',
+      queueName: 'docs',
+      consume: consumeWith(orchestrator),
+      publishDelayed: vi.fn(),
+      deadLetter,
+    });
+    const message = docEvent('doc.unknown');
+    await expect(trigger.handler(message)).resolves.toBeUndefined();
+    expect(deadLetter).toHaveBeenCalledExactlyOnceWith(message, expect.any(UnknownWorkflowEventException));
+  });
 });
 
 describe('(a) broker retry state survives redelivery', () => {
-  test.todo('a redelivered event resumes at its persisted attempt instead of attempt 0');
-  test.todo('a crash during backoff does not grant a fresh retry budget on redelivery');
-  test.todo('backoff is a delayed republish, not a timer held inside the broker lock');
-  test.todo('the last allowed attempt across deliveries commits the failed state and throws RetryExhaustedException');
+  test('a redelivered event resumes at its carried attempt instead of attempt 0', async () => {
+    const { orchestrator, store } = await boot([ReviewWorkflow]);
+    await firstValueFrom(store.create());
+    await expect(consumeWith(orchestrator)(docEvent('doc.sync', 's-1', { attempt: 1 }))).resolves.toEqual({
+      status: 'retry',
+      nextEvent: docEvent('doc.sync', 's-1', { attempt: 2 }),
+      delayMs: 60_000,
+    });
+  });
+
+  test('a crash before the retry handoff repeats that one attempt, not the whole budget', async () => {
+    const { app, orchestrator, store } = await boot([ReviewWorkflow]);
+    await firstValueFrom(store.create());
+    const redelivered = docEvent('doc.sync', 's-1', { attempt: 1 });
+    const first = await consumeWith(orchestrator)(redelivered);
+    const second = await consumeWith(orchestrator)(redelivered);
+    expect(second).toEqual(first);
+    expect(first).toMatchObject({ nextEvent: { attempt: 2 } });
+    expect(app.get(ReviewWorkflow).syncs).toBe(2);
+  });
+
+  test('backoff is a delayed republish, so the broker lock is released at once', async () => {
+    const { orchestrator, store } = await boot([ReviewWorkflow]);
+    await firstValueFrom(store.create());
+    const message = docEvent('doc.sync', 's-1');
+    const { channel, delivery, consumeOne, publishDelayed } = rabbit(message, consumeWith(orchestrator));
+    // A 60 s in-memory backoff would time this test out.
+    await expect(consumeOne()).resolves.toBe(true);
+    expect(publishDelayed).toHaveBeenCalledExactlyOnceWith({ ...message, attempt: 1 }, 60_000);
+    expect(channel.ack).toHaveBeenCalledExactlyOnceWith(delivery);
+  });
+
+  test('the last attempt across deliveries commits the failed state and redelivery dead-letters it', async () => {
+    const { orchestrator, store } = await boot([ReviewWorkflow]);
+    await firstValueFrom(store.create());
+    const last = docEvent('doc.sync', 's-1', { attempt: 2 });
+    await expect(consumeWith(orchestrator)(last)).rejects.toThrow('search index unavailable');
+    expect((await firstValueFrom(store.load('doc-1')))?.state).toBe('failed');
+    await expect(consumeWith(orchestrator)(last)).rejects.toBeInstanceOf(RetryExhaustedException);
+    const { channel, delivery, consumeOne } = rabbit(last, consumeWith(orchestrator));
+    await expect(consumeOne()).resolves.toBe(true);
+    expect(channel.reject).toHaveBeenCalledExactlyOnceWith(delivery, false);
+  });
 });
 
 describe('(b) lease renewal and handler timeout', () => {
@@ -181,7 +268,7 @@ describe('(b) lease renewal and handler timeout', () => {
 describe('(c) idle timeouts drive transitions', () => {
   test.todo('Durable: waitForCallback timeout becomes a synthesized timeout event, not an SDK error');
   test.todo('Durable: the synthesized timeout eventId is deterministic across replays');
-  test.todo('broker: committing an idle state persists deadlineAt from the idle timeout');
+  test.todo('broker: committing an idle state schedules the timeout event through publishDelayed');
   test.todo('broker: a due deadline delivers exactly one timeout event even if the scheduler fires twice');
   test.todo('a real event that arrives before the deadline wins and the late timeout is a no-op');
 });

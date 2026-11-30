@@ -41,7 +41,7 @@ function rabbitChannel() {
 describe('RabbitMQ transport', () => {
   test('waits for broker confirmation and rejects an unroutable return even when RabbitMQ confirms it', async () => {
     const { channel, returned } = rabbitChannel();
-    const { publish } = createRabbitMQAdapter({ channel, queue, consume: vi.fn() });
+    const { publish } = createRabbitMQAdapter({ channel, queue, consume: vi.fn(), publishDelayed: vi.fn() });
     const accepted = vi.fn();
     const first = publish(event).then(accepted);
     const second = publish(event);
@@ -67,7 +67,7 @@ describe('RabbitMQ transport', () => {
 
   test('propagates a negative broker confirmation', async () => {
     const { channel } = rabbitChannel();
-    const { publish } = createRabbitMQAdapter({ channel, queue, consume: vi.fn() });
+    const { publish } = createRabbitMQAdapter({ channel, queue, consume: vi.fn(), publishDelayed: vi.fn() });
     const failure = new Error('publish rejected');
     const publishing = publish(event);
     const sent = channel.sendToQueue.mock.lastCall;
@@ -82,7 +82,7 @@ describe('RabbitMQ transport', () => {
     channel.get.mockResolvedValueOnce(message);
     const commit = Promise.withResolvers<TransitResult>();
     const consume = vi.fn(() => commit.promise);
-    const delivery = createRabbitMQAdapter({ channel, queue, consume }).consumeOne();
+    const delivery = createRabbitMQAdapter({ channel, queue, consume, publishDelayed: vi.fn() }).consumeOne();
     await setImmediate();
     expect(channel.get).toHaveBeenCalledWith(queue, { noAck: false });
     expect(consume).toHaveBeenCalledExactlyOnceWith(event);
@@ -112,7 +112,7 @@ describe('RabbitMQ transport', () => {
       .fn<(raw: unknown) => Promise<TransitResult>>()
       .mockResolvedValue({ status: 'continued', nextEvent: next })
       .mockRejectedValueOnce(new WorkflowCancelledException());
-    const { consumeOne } = createRabbitMQAdapter({ channel, queue, consume });
+    const { consumeOne } = createRabbitMQAdapter({ channel, queue, consume, publishDelayed: vi.fn() });
 
     await expect(consumeOne()).resolves.toBe(true);
     expect(channel.ack).toHaveBeenCalledExactlyOnceWith(message);
@@ -139,7 +139,7 @@ describe('RabbitMQ transport', () => {
       .fn()
       .mockRejectedValueOnce(new InvalidWorkflowMessageError('Missing eventId'))
       .mockRejectedValueOnce(unavailable);
-    const { consumeOne } = createRabbitMQAdapter({ channel, queue, consume });
+    const { consumeOne } = createRabbitMQAdapter({ channel, queue, consume, publishDelayed: vi.fn() });
 
     await expect(consumeOne()).resolves.toBe(true);
     expect(consume).not.toHaveBeenCalled();
@@ -159,7 +159,7 @@ describe('RabbitMQ transport', () => {
     const message = { content };
     channel.get.mockResolvedValueOnce(message);
     const consume = vi.fn().mockRejectedValueOnce(new RetryExhaustedException('order.submit'));
-    const { consumeOne } = createRabbitMQAdapter({ channel, queue, consume });
+    const { consumeOne } = createRabbitMQAdapter({ channel, queue, consume, publishDelayed: vi.fn() });
 
     await expect(consumeOne()).resolves.toBe(true);
     expect(channel.reject.mock.calls).toEqual([[message, false]]);
@@ -168,19 +168,25 @@ describe('RabbitMQ transport', () => {
 });
 
 describe('Azure Service Bus transport', () => {
-  test('configures host settlement and only completes when the workflow consumer succeeds', async () => {
+  test('completes on success, dead-letters permanent failures, and redelivers transient ones', async () => {
     const unavailable = new Error('database unavailable');
     const invalid = new InvalidWorkflowMessageError('Missing eventId');
+    const retryEvent = { ...event, attempt: 1 };
     const consume = vi
       .fn()
       .mockResolvedValueOnce(finalResult)
       .mockRejectedValueOnce(unavailable)
-      .mockRejectedValueOnce(invalid);
+      .mockRejectedValueOnce(invalid)
+      .mockResolvedValueOnce({ status: 'retry', nextEvent: retryEvent, delayMs: 500 });
+    const publishDelayed = vi.fn(async () => {});
+    const deadLetter = vi.fn(async () => {});
     const { trigger } = createAzureServiceBusAdapter({
       sender: { sendMessages: vi.fn() },
       connection: 'ServiceBusConnection',
       queueName: queue,
       consume,
+      publishDelayed,
+      deadLetter,
     });
     expect(trigger).toMatchObject({
       connection: 'ServiceBusConnection',
@@ -190,9 +196,15 @@ describe('Azure Service Bus transport', () => {
     });
     await expect(trigger.handler(content)).resolves.toBeUndefined();
     await expect(trigger.handler(event)).rejects.toBe(unavailable);
-    await expect(trigger.handler('{')).rejects.toBeInstanceOf(SyntaxError);
-    await expect(trigger.handler('{}')).rejects.toBe(invalid);
-    expect(consume.mock.calls).toEqual([[event], [event], [{}]]);
+    await expect(trigger.handler('{')).resolves.toBeUndefined();
+    await expect(trigger.handler('{}')).resolves.toBeUndefined();
+    expect(deadLetter.mock.calls).toEqual([
+      ['{', expect.any(SyntaxError)],
+      ['{}', invalid],
+    ]);
+    await expect(trigger.handler(event)).resolves.toBeUndefined();
+    expect(publishDelayed).toHaveBeenCalledExactlyOnceWith(retryEvent, 500);
+    expect(consume.mock.calls).toEqual([[event], [event], [{}], [event]]);
   });
 
   test('preserves the producer eventId and propagates a failed send', async () => {
@@ -203,6 +215,8 @@ describe('Azure Service Bus transport', () => {
       connection: 'ServiceBusConnection',
       queueName: queue,
       consume: vi.fn(),
+      publishDelayed: vi.fn(),
+      deadLetter: vi.fn(),
     });
     const publishing = publish(event);
     expect(sendMessages).toHaveBeenCalledExactlyOnceWith({ body: content, contentType: 'application/json' });
@@ -215,7 +229,12 @@ describe('Azure Service Bus transport', () => {
 describe('Google Pub/Sub transport', () => {
   test('acknowledges a valid wrapped push without substituting the Pub/Sub message ID', async () => {
     const consume = vi.fn().mockResolvedValue(finalResult);
-    const { consumePush } = createGcpPubSubAdapter({ topic: { publishMessage: vi.fn() }, subscription, consume });
+    const { consumePush } = createGcpPubSubAdapter({
+      topic: { publishMessage: vi.fn() },
+      subscription,
+      consume,
+      publishDelayed: vi.fn(),
+    });
     const body = { subscription, message: { messageId: 'google-assigned-id', data: content.toString('base64') } };
     await expect(consumePush(body)).resolves.toBe(204);
     expect(consume).toHaveBeenCalledExactlyOnceWith(event);
@@ -227,7 +246,12 @@ describe('Google Pub/Sub transport', () => {
       .fn()
       .mockRejectedValueOnce(new InvalidWorkflowMessageError('Missing eventId'))
       .mockRejectedValueOnce(distributedFailure);
-    const { consumePush } = createGcpPubSubAdapter({ topic: { publishMessage: vi.fn() }, subscription, consume });
+    const { consumePush } = createGcpPubSubAdapter({
+      topic: { publishMessage: vi.fn() },
+      subscription,
+      consume,
+      publishDelayed: vi.fn(),
+    });
     const body = { subscription, message: { data: content.toString('base64') } };
     await expect(consumePush({ ...body, subscription: 'unrelated' })).resolves.toBe(400);
     await expect(consumePush({ ...body, message: { data: 'A?==' } })).resolves.toBe(400);
@@ -240,7 +264,12 @@ describe('Google Pub/Sub transport', () => {
   test('preserves the producer eventId and propagates a failed publish', async () => {
     const send = Promise.withResolvers<string>();
     const publishMessage = vi.fn(() => send.promise);
-    const { publish } = createGcpPubSubAdapter({ topic: { publishMessage }, subscription, consume: vi.fn() });
+    const { publish } = createGcpPubSubAdapter({
+      topic: { publishMessage },
+      subscription,
+      consume: vi.fn(),
+      publishDelayed: vi.fn(),
+    });
     const publishing = publish(event);
     expect(publishMessage).toHaveBeenCalledExactlyOnceWith({ data: content });
     const unavailable = new Error('Pub/Sub unavailable');

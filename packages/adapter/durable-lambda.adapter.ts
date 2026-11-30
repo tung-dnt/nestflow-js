@@ -1,6 +1,6 @@
 import { firstValueFrom } from 'rxjs';
 import { BadRequestException, type INestApplicationContext } from '@nestjs/common';
-import { OrchestratorService, RetryBackoff, type IWorkflowEvent, type TransitResult } from '@/core';
+import { OrchestratorService, type IWorkflowEvent, type RetryRequest, type TransitResult } from '@/core';
 import { randomUUID } from 'node:crypto';
 import { BaseWorkflowAdapter } from './base-workflow.adapter';
 
@@ -111,35 +111,19 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
     iteration: number,
     ctx: IDurableContext,
   ): Promise<TransitResult> {
-    const retryConfig = this.orchestrator.getRetryConfig(currentEvent.event);
-    const maxAttempts = retryConfig?.maxAttempts ?? 1;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const checkpoint = await ctx.step<TransitResult | { status: 'retry'; delayMs: number }>(
+    // The orchestrator ends the loop: its last budgeted attempt commits the failed state instead of a retry.
+    for (let attempt = 0; ; attempt++) {
+      const checkpoint = await ctx.step<TransitResult | RetryRequest>(
         `transit:${currentEvent.event}:${iteration}:${attempt}`,
-        async () => {
-          const params = { ...currentEvent, attempt };
-          if (!retryConfig || attempt + 1 === maxAttempts) {
-            return firstValueFrom(this.orchestrator.transitAttempt(params, false));
-          }
-
-          const result = await firstValueFrom(this.orchestrator.transitAttempt(params, true));
-          return result.status === 'retry'
-            ? { status: 'retry', delayMs: RetryBackoff.calculateDelay(attempt, retryConfig) }
-            : result;
-        },
+        () => firstValueFrom(this.orchestrator.transitAttempt({ ...currentEvent, attempt })),
         NO_STEP_RETRY,
       );
 
       if (checkpoint.status !== 'retry') return checkpoint;
       const { delayMs } = checkpoint;
-      ctx.logger.info(
-        `Handler ${currentEvent.event} failed (attempt ${attempt + 1}/${maxAttempts}), retrying in ${delayMs}ms`,
-      );
+      ctx.logger.info(`Handler ${currentEvent.event} failed (attempt ${attempt + 1}), retrying in ${delayMs}ms`);
       if (delayMs !== 0) await ctx.wait({ seconds: Math.ceil(delayMs / 1000) });
     }
-
-    throw new Error(`No transit result within retry budget for event: ${currentEvent.event}`);
   }
 
   protected onFinal(
