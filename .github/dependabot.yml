@@ -9,6 +9,9 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      # 1.4.0 imports OperationAction, which @aws/durable-execution-sdk-js 1.1.0 does not export. Remove with the SDK 3.x upgrade.
+      - dependency-name: '@aws/durable-execution-sdk-js-testing'
   - package-ecosystem: github-actions
     directory: /
     schedule:
