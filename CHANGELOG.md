@@ -1,3 +1,19 @@
+## v0.4.0
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.3.0...v0.4.0)
+
+### 📦 Build
+
+- ⚠️  Require Node.js 26 ([7481ac7](https://github.com/tung-dnt/nestflow-js/commit/7481ac7))
+
+#### ⚠️ Breaking Changes
+
+- ⚠️  Require Node.js 26 ([7481ac7](https://github.com/tung-dnt/nestflow-js/commit/7481ac7))
+
+### ❤️ Contributors
+
+- Tung-dnt <tungdnt779901@gmail.com>
+
 ## v0.3.0
 
 [compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.2.0...v0.3.0)
