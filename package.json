@@ -58,7 +58,7 @@
     "@nestjs/testing": "^12.6.2",
     "@standard-schema/spec": "^1.1.0",
     "@types/node": "26.6.11",
-    "@vitest/coverage-v8": "5.1.1",
+    "@vitest/coverage-v8": "5.1.2",
     "arktype": "^2.2.10",
     "changelogen": "^0.6.2",
     "joi": "^18.3.2",
