@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { InvalidPayloadException } from '@/exception/invalid-payload.exception';
 import { WORKFLOW_PARAMS } from '../decorators/params.decorator';
 import type {
   Duration,
@@ -10,9 +11,9 @@ import type {
 } from '../types';
 
 /**
- * Transition-matching and entity-validation logic for a single workflow event.
+ * Transition-matching and entity-validation logic for one event of one workflow definition.
  *
- * Created per-request by {@link RouterFactory}. Encapsulates the
+ * Created by {@link RouterFactory}; holds no per-request state. Encapsulates the
  * rules for finding a valid transition, checking conditions, resolving idle
  * states, and building handler arguments from parameter decorators.
  *
@@ -22,12 +23,35 @@ import type {
  * @internal
  */
 export class RouterService<T, Event, State> {
+  private readonly idles: Map<State, { timeout?: Duration; onTimeout?: Event }>;
+
   constructor(
     private readonly event: Event,
     private readonly entityService: Pick<WorkflowEntity, 'status'>,
     private readonly workflowDefinition: WorkflowDefinition<T, Event, State>,
     private readonly payloadValidator: PayloadValidator | null,
-  ) {}
+  ) {
+    this.idles = RouterService.idleStates(workflowDefinition);
+  }
+
+  static asArray<V>(value: V | V[]): V[] {
+    return Array.isArray(value) ? value : [value];
+  }
+
+  /** Idle states by state value. A bare state has no timeout or timeout event; the first entry for a state wins. */
+  static idleStates<Event, State>(
+    definition: Pick<WorkflowDefinition<any, Event, State>, 'states'>,
+  ): Map<State, { timeout?: Duration; onTimeout?: Event }> {
+    const idles = new Map<State, { timeout?: Duration; onTimeout?: Event }>();
+    for (const entry of definition.states.idles) {
+      const [state, idle]: [State, { timeout?: Duration; onTimeout?: Event }] =
+        typeof entry === 'object' && entry !== null && 'state' in entry
+          ? [entry.state as State, entry as { timeout?: Duration; onTimeout?: Event }]
+          : [entry as State, {}];
+      if (!idles.has(state)) idles.set(state, idle);
+    }
+    return idles;
+  }
 
   /**
    * Search the workflow's transitions for a valid match given the entity's
@@ -73,13 +97,11 @@ export class RouterService<T, Event, State> {
   }
 
   private matchesState(from: State | State[], currentStatus: string | number): boolean {
-    return Array.isArray(from)
-      ? (from as Array<string | number>).includes(currentStatus)
-      : (from as string | number) === currentStatus;
+    return (RouterService.asArray(from) as Array<string | number>).includes(currentStatus);
   }
 
   private matchesEvent(event: Event | Event[]): boolean {
-    return Array.isArray(event) ? event.includes(this.event) : event === this.event;
+    return RouterService.asArray(event).includes(this.event);
   }
 
   /** Check whether the entity's current state is listed as an idle state. */
@@ -88,31 +110,45 @@ export class RouterService<T, Event, State> {
     if (status === undefined || status === null) {
       throw new Error('Entity status is not defined. Unable to determine if the entity is idle or not.');
     }
-    return this.workflowDefinition.states.idles.some((entry) =>
-      typeof entry === 'object' && entry !== null && 'state' in entry
-        ? (entry.state as string | number) === status
-        : (entry as string | number) === status,
-    );
+    return this.idles.has(status as State);
   }
 
   /** Return the per-state timeout for an idle state, or `undefined` if none configured. */
   getIdleTimeout(state: string | number): Duration | undefined {
-    for (const entry of this.workflowDefinition.states.idles) {
-      if (typeof entry === 'object' && entry !== null && 'state' in entry) {
-        if ((entry.state as string | number) === state) return entry.timeout;
-      }
-    }
-    return undefined;
+    return this.idles.get(state as State)?.timeout;
   }
 
   /** Return the event an idle state delivers when its wait times out, or `undefined` if none configured. */
   getIdleTimeoutEvent(state: string | number): Event | undefined {
-    for (const entry of this.workflowDefinition.states.idles) {
-      if (typeof entry === 'object' && entry !== null && 'state' in entry) {
-        if ((entry.state as string | number) === state) return entry.onTimeout;
-      }
+    return this.idles.get(state as State)?.onTimeout;
+  }
+
+  private paramsMeta(
+    target: object,
+    propertyKey: string | symbol,
+  ): Array<{ index: number; type: string; dto?: unknown }> {
+    // Metadata is stored on the prototype when decorators are applied
+    const prototype = target.constructor?.prototype || target;
+    return Reflect.getMetadata(WORKFLOW_PARAMS, prototype, propertyKey) || [];
+  }
+
+  /**
+   * Validate and optionally transform the payload with the schema of the handler's `@Payload(schema)`.
+   * Guards, the default handler and the handler all receive the result.
+   */
+  async validatePayload(payload: unknown, target: object, propertyKey: string | symbol): Promise<unknown> {
+    // shortcut: one schema per handler; give `@Payload` parameters with different schemas their own validation when a handler needs two.
+    const dto = this.paramsMeta(target, propertyKey).find(
+      (meta) => meta.type === 'payload' && meta.dto !== undefined,
+    )?.dto;
+    if (dto === undefined || !this.payloadValidator) return payload;
+    try {
+      return await this.payloadValidator(dto, payload);
+    } catch (error) {
+      throw new InvalidPayloadException(
+        `Payload validation failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
-    return undefined;
   }
 
   /**
@@ -120,45 +156,25 @@ export class RouterService<T, Event, State> {
    * argument array for the handler method. Falls back to the legacy
    * `{ entity, payload }` shape when no decorator metadata is present.
    */
-  async buildParamDecorators(
+  handlerArgs(
     entity: T,
     payload: unknown,
     target: object,
     propertyKey: string | symbol,
     eventId: string,
     execution: WorkflowExecution,
-  ) {
-    // Metadata is stored on the prototype when decorators are applied
-    const prototype = target.constructor?.prototype || target;
-    const paramsMeta: Array<{ index: number; type: string; dto?: unknown }> =
-      Reflect.getMetadata(WORKFLOW_PARAMS, prototype, propertyKey) || [];
+  ): unknown[] {
+    const paramsMeta = this.paramsMeta(target, propertyKey);
+    if (paramsMeta.length === 0) return [{ entity, payload }];
 
-    let args: unknown[] = [];
-    if (paramsMeta && paramsMeta.length > 0) {
-      // populate args according to metadata indices
-      for (const meta of paramsMeta) {
-        if (meta.type === 'entity') args[meta.index] = entity;
-        else if (meta.type === 'payload') args[meta.index] = await this.validatePayload(meta.dto, payload);
-        else if (meta.type === 'eventId') args[meta.index] = eventId;
-        else if (meta.type === 'execution') args[meta.index] = execution;
-        else args[meta.index] = undefined;
-      }
-    } else {
-      // legacy: single object param { entity, payload }
-      args = [{ entity, payload }];
+    const args: unknown[] = [];
+    for (const meta of paramsMeta) {
+      if (meta.type === 'entity') args[meta.index] = entity;
+      else if (meta.type === 'payload') args[meta.index] = payload;
+      else if (meta.type === 'eventId') args[meta.index] = eventId;
+      else if (meta.type === 'execution') args[meta.index] = execution;
+      else args[meta.index] = undefined;
     }
     return args;
-  }
-
-  /** Validate and optionally transform the payload using the user-supplied validator. */
-  private async validatePayload(dto: unknown, payload: unknown): Promise<unknown> {
-    if (dto === undefined || !this.payloadValidator) return payload;
-    try {
-      return await this.payloadValidator(dto, payload);
-    } catch (error) {
-      throw new BadRequestException(
-        `Payload validation failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
   }
 }

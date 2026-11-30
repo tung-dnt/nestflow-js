@@ -1,4 +1,5 @@
 import { durationToMs, type WorkflowEvent } from '@/core';
+import { InvalidPayloadException } from '@/exception/invalid-payload.exception';
 import { StaleTimeoutException } from '@/exception/stale-timeout.exception';
 import { RedeliveryExhaustedException } from '@/exception/redelivery-exhausted.exception';
 import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
@@ -16,6 +17,7 @@ export function isPermanentDeliveryError(error: unknown): boolean {
   return (
     error instanceof SyntaxError ||
     error instanceof InvalidWorkflowMessageError ||
+    error instanceof InvalidPayloadException ||
     error instanceof UnknownWorkflowEventException ||
     error instanceof RetryExhaustedException ||
     error instanceof RedeliveryExhaustedException

@@ -136,7 +136,7 @@ After `maxIterations` loop iterations, at the next external event, the adapter c
 
 The adapter calls `transitAttempt(event)` and starts another attempt only on `{ status: 'retry', delayMs }`. It waits `delayMs` with `ctx.wait()`, rounded up to whole seconds, then reuses the `eventId` and increments `attempt`. The orchestrator does not advance the state or write a completion receipt for an attempt that requests a retry.
 
-On the last attempt, a handler error commits the failed state and an exhaustion receipt, then propagates. A handler's `UnretriableException` commits the failed state and returns `final` without retrying. Validation, guard, storage, and post-commit errors propagate without a retry.
+On the last attempt, a handler error commits the failed state and an exhaustion receipt, then throws `RetryExhaustedException` with the handler error as its `cause`. A handler's `UnretriableException` commits the failed state and returns `final` without retrying. Validation, guard, storage, and post-commit errors propagate without a retry.
 
 A transition step retries one error with the SDK's step retry: `EntityBusyException`, thrown while another worker holds the entity's claim. It makes up to 7 attempts and waits 1, 2, 4, 8, 16 and 32 seconds between them, 63 seconds in all, then fails with the busy error. That outlasts a lease of about a minute, so a replay after a worker stopped mid-handler waits for the lease instead of failing the execution. The step does not retry any other error. The orchestrator throws a handler's last failure on purpose and a storage error looks the same, so storage errors are not step-retried: the entity service's client must retry its own transient errors.
 

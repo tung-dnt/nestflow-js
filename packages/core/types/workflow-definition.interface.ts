@@ -1,5 +1,5 @@
-import type { Duration, BackoffRetryConfig, WorkflowTransition, WorkflowEntity, OrchestratorService } from '@/core';
-import type { Logger } from '@nestjs/common';
+import type { Duration } from './shared.type';
+import type { WorkflowTransition } from './transition-event.interface';
 
 /**
  * An idle state entry — either a bare state value or a state with a per-state
@@ -67,26 +67,6 @@ export interface WorkflowDefinition<T, Event, State> {
     /** Store each event payload in its history entry. Payloads can hold personal data and grow receipts. */
     payload?: boolean;
   };
-}
-
-/**
- * Internal route entry built by {@link OrchestratorService} during module
- * initialisation. Maps an event name to everything needed to execute a transition.
- * @internal
- */
-export interface WorkflowRoute {
-  instance: object;
-  definition: WorkflowDefinition<unknown, string, string | number>;
-  version: number;
-  handlerName: string;
-  handler: (...payload: unknown[]) => Promise<unknown>;
-  defaultHandler?: DefaultHandler<unknown>;
-  entityService: WorkflowEntity;
-  retryConfig?: BackoffRetryConfig;
-  timeout?: Duration;
-  logger: Logger;
-  /** The orchestrator of the registration that provides the workflow; it holds that registration's payload validator, telemetry and history. */
-  owner: OrchestratorService;
 }
 
 /**

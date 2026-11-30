@@ -12,6 +12,20 @@ import { describe, expect, test } from 'vite-plus/test';
 const mockEntityService = { status: (entity: { status: string }) => entity.status };
 const execution: WorkflowExecution = { signal: new AbortController().signal, heartbeat: async () => {} };
 
+/** Validate the payload, then build the handler arguments from it, as the orchestrator does. */
+async function validatedArgs(
+  router: RouterService<any, string, string>,
+  entity: unknown,
+  payload: unknown,
+  target: object,
+  propertyKey: string,
+  eventId: string,
+  handlerExecution: WorkflowExecution,
+) {
+  const validated = await router.validatePayload(payload, target, propertyKey);
+  return router.handlerArgs(entity, validated, target, propertyKey, eventId, handlerExecution);
+}
+
 const mockDefinition: WorkflowDefinition<any, string, string> = {
   name: 'TestWorkflow',
   states: { finals: ['DONE'], idles: ['PENDING'], failed: 'FAILED' },
@@ -46,7 +60,7 @@ describe('RouterService – payload validation', () => {
   test('passes raw payload through when no dto is set', async () => {
     const router = new RouterService('start', mockEntityService, mockDefinition, null);
     const target = createHandlerTarget(/* no dto */);
-    const args = await router.buildParamDecorators(entity, rawPayload, target, 'handle', 'event-1', execution);
+    const args = await validatedArgs(router, entity, rawPayload, target, 'handle', 'event-1', execution);
 
     expect(args[0]).toBe(entity);
     expect(args[1]).toBe(rawPayload);
@@ -56,7 +70,7 @@ describe('RouterService – payload validation', () => {
     const fakeSchema = { type: 'object' };
     const router = new RouterService('start', mockEntityService, mockDefinition, null);
     const target = createHandlerTarget(fakeSchema);
-    const args = await router.buildParamDecorators(entity, rawPayload, target, 'handle', 'event-1', execution);
+    const args = await validatedArgs(router, entity, rawPayload, target, 'handle', 'event-1', execution);
 
     expect(args[0]).toBe(entity);
     expect(args[1]).toBe(rawPayload);
@@ -72,7 +86,7 @@ describe('RouterService – payload validation', () => {
 
     const router = new RouterService('start', mockEntityService, mockDefinition, validator);
     const target = createHandlerTarget(fakeSchema);
-    const args = await router.buildParamDecorators(entity, rawPayload, target, 'handle', 'event-1', execution);
+    const args = await validatedArgs(router, entity, rawPayload, target, 'handle', 'event-1', execution);
 
     expect(args[0]).toBe(entity);
     expect(args[1]).toEqual({ amount: 42, name: 'test' });
@@ -105,11 +119,11 @@ describe('RouterService – payload validation', () => {
   ])('$name passes parsed output to the handler and rejects invalid payloads', async ({ validator, schema }) => {
     const router = new RouterService('start', mockEntityService, mockDefinition, validator);
     const target = createHandlerTarget(schema);
-    await expect(router.buildParamDecorators(entity, 'abc', target, 'handle', 'event-1', execution)).resolves.toEqual([
+    await expect(validatedArgs(router, entity, 'abc', target, 'handle', 'event-1', execution)).resolves.toEqual([
       entity,
       3,
     ]);
-    await expect(router.buildParamDecorators(entity, '', target, 'handle', 'event-1', execution)).rejects.toThrow(
+    await expect(validatedArgs(router, entity, '', target, 'handle', 'event-1', execution)).rejects.toThrow(
       BadRequestException,
     );
     await expect(standardSchemaPayloadValidator(schema, 'abc')).resolves.toBe(3);
@@ -118,7 +132,7 @@ describe('RouterService – payload validation', () => {
   test('the Joi plugin rejects a schema from another library', async () => {
     const router = new RouterService('start', mockEntityService, mockDefinition, joiPayloadValidator);
     const target = createHandlerTarget(z.string());
-    await expect(router.buildParamDecorators(entity, 'abc', target, 'handle', 'event-1', execution)).rejects.toThrow(
+    await expect(validatedArgs(router, entity, 'abc', target, 'handle', 'event-1', execution)).rejects.toThrow(
       BadRequestException,
     );
   });
@@ -126,9 +140,9 @@ describe('RouterService – payload validation', () => {
   test('rejects unsupported schemas rather than passing the raw payload', async () => {
     const router = new RouterService('start', mockEntityService, mockDefinition, standardSchemaPayloadValidator);
     const target = createHandlerTarget({});
-    await expect(
-      router.buildParamDecorators(entity, rawPayload, target, 'handle', 'event-1', execution),
-    ).rejects.toThrow(BadRequestException);
+    await expect(validatedArgs(router, entity, rawPayload, target, 'handle', 'event-1', execution)).rejects.toThrow(
+      BadRequestException,
+    );
   });
 
   test('throws BadRequestException when validator throws', async () => {
@@ -140,9 +154,9 @@ describe('RouterService – payload validation', () => {
     const router = new RouterService('start', mockEntityService, mockDefinition, validator);
     const target = createHandlerTarget(fakeSchema);
 
-    await expect(
-      router.buildParamDecorators(entity, rawPayload, target, 'handle', 'event-1', execution),
-    ).rejects.toThrow(BadRequestException);
+    await expect(validatedArgs(router, entity, rawPayload, target, 'handle', 'event-1', execution)).rejects.toThrow(
+      BadRequestException,
+    );
   });
 
   test('includes original error message in BadRequestException', async () => {
@@ -153,9 +167,9 @@ describe('RouterService – payload validation', () => {
 
     const router = new RouterService('start', mockEntityService, mockDefinition, validator);
     const target = createHandlerTarget(fakeSchema);
-    await expect(
-      router.buildParamDecorators(entity, rawPayload, target, 'handle', 'event-1', execution),
-    ).rejects.toThrow('field "email" is required');
+    await expect(validatedArgs(router, entity, rawPayload, target, 'handle', 'event-1', execution)).rejects.toThrow(
+      'field "email" is required',
+    );
   });
 
   test('legacy fallback (no decorator metadata) is unaffected by validator', async () => {
@@ -172,7 +186,7 @@ describe('RouterService – payload validation', () => {
       }
     }
     const target = new LegacyHandler();
-    const args = await router.buildParamDecorators(entity, rawPayload, target, 'handle', 'event-1', execution);
+    const args = await validatedArgs(router, entity, rawPayload, target, 'handle', 'event-1', execution);
 
     expect(args).toEqual([{ entity, payload: rawPayload }]);
   });
@@ -190,7 +204,7 @@ describe('RouterService – inherited handlers', () => {
     const entity = { id: '1', status: 'PENDING' };
     const payload = { amount: 42 };
     const router = new RouterService('start', mockEntityService, mockDefinition, null);
-    const args = await router.buildParamDecorators(entity, payload, new SubHandler(), 'handle', 'event-1', execution);
+    const args = await validatedArgs(router, entity, payload, new SubHandler(), 'handle', 'event-1', execution);
 
     expect(args).toEqual([entity, payload]);
   });

@@ -306,7 +306,10 @@ describe('Workflow transition regressions', () => {
       });
       await app.init();
 
-      await expect(firstValueFrom(orchestrator.transit(event))).rejects.toBe(failure);
+      await expect(firstValueFrom(orchestrator.transit(event))).rejects.toMatchObject({
+        name: 'RetryExhaustedException',
+        cause: failure,
+      });
       expect((await firstValueFrom(store.load(event.urn)))?.state).toBe('failed');
     });
 
@@ -327,6 +330,22 @@ describe('Workflow transition regressions', () => {
       );
       expect(handlerCalls).toBe(0);
       expect((await firstValueFrom(store.load(event.urn)))?.state).toBe('pending');
+    });
+
+    test('guards read the validated payload, not the raw one', async () => {
+      const { app, event, orchestrator } = await createWorkflow({
+        payloadValidator: () => ({ approved: true }),
+        conditions: [
+          (_order, payload) =>
+            typeof payload === 'object' && payload !== null && 'approved' in payload && payload.approved === true,
+        ],
+      });
+      await app.init();
+
+      await expect(firstValueFrom(orchestrator.transit({ ...event, payload: {} }))).resolves.toMatchObject({
+        status: 'final',
+        state: 'done',
+      });
     });
 
     test('replays a committed transition after evaluating the next transition fails', async () => {
@@ -516,8 +535,13 @@ describe('Workflow transition regressions', () => {
       });
       await app.init();
 
-      await expect(firstValueFrom(orchestrator.transit(event))).rejects.toBe(failure);
-      await expect(firstValueFrom(orchestrator.transit({ ...event }))).rejects.toBeInstanceOf(RetryExhaustedException);
+      await expect(firstValueFrom(orchestrator.transit(event))).rejects.toMatchObject({
+        name: 'RetryExhaustedException',
+        cause: failure,
+      });
+      const replayed = firstValueFrom(orchestrator.transit({ ...event }));
+      await expect(replayed).rejects.toBeInstanceOf(RetryExhaustedException);
+      await expect(replayed).rejects.not.toHaveProperty('cause');
       expect(handlerCalls).toBe(1);
     });
 
@@ -720,7 +744,10 @@ describe('Workflow transition regressions', () => {
       await app.init();
       const run = createDurableLambdaHandler(app, mockWithDurableExecution);
 
-      await expect(run(durableInput(event), new MockDurableContext())).rejects.toBe(lastError);
+      await expect(run(durableInput(event), new MockDurableContext())).rejects.toMatchObject({
+        name: 'RetryExhaustedException',
+        cause: lastError,
+      });
       expect(attemptsAtFailure).toEqual([3]);
       expect((await firstValueFrom(store.load(event.urn)))?.state).toBe('failed');
     });

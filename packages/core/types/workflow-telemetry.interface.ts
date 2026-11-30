@@ -11,17 +11,18 @@ export interface TransitionTelemetryContext {
   eventId: string;
 }
 
-export type TransitionLog = TransitionTelemetryContext &
-  (
-    | { kind: 'claim_busy' | 'commit_unconfirmed' | 'retry_requested' }
-    | { kind: 'receipt_replayed'; outcome: TransitionCompletion['kind'] }
-    | {
-        kind: 'transition_committed';
-        from: string | number;
-        to: string | number;
-        outcome: TransitionCompletion['kind'];
-      }
-  );
+/** What happened, without the event it happened to. */
+export type TransitionFact =
+  | { kind: 'claim_busy' | 'commit_unconfirmed' | 'retry_requested' }
+  | { kind: 'receipt_replayed'; outcome: TransitionCompletion['kind'] }
+  | {
+      kind: 'transition_committed';
+      from: string | number;
+      to: string | number;
+      outcome: TransitionCompletion['kind'];
+    };
+
+export type TransitionLog = TransitionTelemetryContext & TransitionFact;
 
 export interface TransitionTrace extends Partial<TransitionTelemetryContext> {
   startedAtMs: number;
