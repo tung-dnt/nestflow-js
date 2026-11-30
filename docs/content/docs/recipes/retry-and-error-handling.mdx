@@ -1,95 +1,66 @@
 ---
 title: Retry and Error Handling
-description: Configure adapter retries and distinguish handler failures from errors that must propagate.
+description: Set a retry budget for a handler, stop retries for permanent failures, and validate payloads.
 ---
 
 ## Configure handler retries
 
-Use `@WithRetry` to set the attempt budget and backoff for a handler. The [Durable Lambda adapter](/docs/plugins/durable-lambda#retry-integration), the [broker adapters](/docs/api-reference/adapters#node-and-message-workers), and [retry-aware custom adapters](/docs/recipes/custom-adapter#retry-only-classified-handler-failures) use that configuration. `orchestrator.transit()` runs one attempt per subscription, even with `@WithRetry`.
+Add `@WithRetry` to a handler to give it an attempt budget and a backoff. See [BackoffRetryConfig](/docs/api-reference/interfaces#backoffretryconfig) for the fields, defaults, and delay formulas. Partial jitter can exceed `maxDelay`.
 
-See [payment processing with retry](/docs/examples/payment-with-retry) for handler examples.
+```typescript
+import { Entity, OnEvent, RetryStrategy, WithRetry } from 'nestflow-js/core';
 
-### Configuration
+@OnEvent('payment.authorized')
+@WithRetry({
+	maxAttempts: 3,
+	strategy: RetryStrategy.EXPONENTIAL_JITTER,
+	initialDelay: 500,
+	maxDelay: 10000,
+})
+async handleAuthorized(@Entity() payment: Payment) {
+	// A thrown Error is retried until maxAttempts is spent.
+}
+```
 
-| Property | Type | Default | Description |
-|----------|------|---------|-------------|
-| `handler` | `string` | Required | Name of the handler method |
-| `maxAttempts` | `number` | Required | Positive safe integer. Counts the initial attempt. |
-| `strategy` | `RetryStrategy` | `EXPONENTIAL_JITTER` | Backoff strategy |
-| `initialDelay` | `number` | `1000` | Base delay in milliseconds |
-| `backoffMultiplier` | `number` | `2` | Multiplier applied on each attempt |
-| `maxDelay` | `number` | `60000` | Cap on the exponential delay before jitter, in milliseconds |
-| `jitter` | `boolean \| number` | `true` | `true` for full jitter, `0-1` for partial jitter percentage |
-
-## Backoff strategies
-
-NestflowJS supports three retry strategies via the `RetryStrategy` enum:
-
-### `RetryStrategy.FIXED`
-
-The delay is `initialDelay` between attempts.
-
-### `RetryStrategy.EXPONENTIAL`
-
-The delay is `min(maxDelay, initialDelay * backoffMultiplier ** attempt)`. The first retry uses `attempt = 0`.
-
-### `RetryStrategy.EXPONENTIAL_JITTER` (default)
-
-The adapter varies the exponential delay to spread out retries.
-
-- With `jitter: true`, the delay is uniformly random between zero and the capped exponential delay.
-- With `jitter: 0.5`, the delay varies by up to 50% in either direction around the capped exponential delay. The final delay can exceed `maxDelay`.
+An adapter that calls `transitAttempt()` applies the budget: the [Durable Lambda adapter](/docs/plugins/durable-lambda#retry-integration), the [broker adapters](/docs/api-reference/adapters#node-and-message-workers), and [retry-aware custom adapters](/docs/recipes/custom-adapter#retry-only-classified-handler-failures). `orchestrator.transit()` ignores the budget. A handler error there commits the failed state. See [payment processing with retry](/docs/examples/payment-with-retry) for a full handler.
 
 ## Classify failures
 
-An adapter starts another attempt only when `transitAttempt()` emits `{ status: 'retry', delayMs }`. It waits `delayMs`, keeps the same `eventId`, and increments `attempt`.
+| Failure | Result |
+|---------|--------|
+| Handler throws `UnretriableException` | The failed state commits and the result is `final`. No retry. |
+| Handler throws another error, attempts remain | The claim releases with no state change and no receipt. The adapter retries after `delayMs`. |
+| Handler throws another error on the last attempt | The failed state and an exhaustion receipt commit. `RetryExhaustedException` carries the handler error as `cause`. |
+| Handler passes its `@OnEvent` timeout | `HandlerTimeoutException` counts as a handler error, so the two rows above apply. |
+| Validation, a guard, storage, or post-commit work throws | The error propagates and the adapter does not retry. |
 
-| Outcome | What happens |
-|---------|--------------|
-| Handler throws `UnretriableException` | The orchestrator commits the configured failed state and returns `{ status: 'final', state: failedState }`. The adapter does not retry. |
-| Handler throws another error and attempts remain | The orchestrator releases the claim without advancing the state or writing a completion receipt. It returns `{ status: 'retry', delayMs }`. |
-| Handler throws another error on the last attempt | The orchestrator commits the configured failed state and an exhaustion receipt, then propagates the handler error. A later delivery of the same event reports exhaustion without rerunning the handler. |
-| Handler runs past its `@OnEvent` timeout | The attempt fails with `HandlerTimeoutException` and follows the two rows above. |
-| Validation, a guard, storage, or post-commit processing throws | The error propagates without an adapter retry. If the failure occurs after commit, the committed transition stays in place. |
-| Another transition holds the entity's claim | The orchestrator raises `EntityBusyException`. NestJS maps it to HTTP `409 Conflict`. A broker adapter defers the event with backoff instead of failing it. |
-| The entity does not exist yet, or no transition accepts the event | The orchestrator raises `EntityNotFoundException` or `NoMatchingTransitionException` (HTTP 400). A broker adapter defers the event, because an out-of-order event can succeed later. |
-| A broker adapter deferred the event 8 times | `RedeliveryExhaustedException`. The adapter sends the message to the dead-letter target. |
-| No workflow handles the event, or several do and the event names none | `UnknownWorkflowEventException` (HTTP 400). The adapter sends the message to the dead-letter target. |
+For the other exceptions and what an adapter does with each, see [errors](/docs/api-reference/services#errors) and [retries and delivery errors](/docs/api-reference/adapters#retries-and-delivery-errors).
 
-Throw `UnretriableException` in the handler for a known permanent failure, such as a payment provider declining the payment. See the [payment example](/docs/examples/payment-with-retry) for the difference between a decline and an error eligible for a retry.
+Throw `UnretriableException` for a known permanent failure, such as a declined payment:
+
+```typescript
+import { UnretriableException } from 'nestflow-js/exception';
+
+if (result.status === 'declined') throw new UnretriableException('Payment declined');
+```
+
+Do not catch handler errors to retry them yourself. Throw, and let the adapter retry.
 
 ## Make side effects idempotent
 
-If the worker stops before committing, the storage lease can expire and a later delivery can run the handler again. Use `@EventId()` with the entity ID as the idempotency key for external writes. Keep guards pure. The orchestrator can evaluate them again without rerunning a committed handler.
+A worker can stop before it commits, and a later delivery runs the handler again. Pass `@EventId()` with the entity ID as the idempotency key. See [event IDs](/docs/concepts/events-and-handlers#event-ids).
 
-Return only serializable data you can safely persist. A completion receipt stores the handler output and the entity snapshot. Do not put secrets or raw payment credentials in either.
+```typescript
+await this.paymentGateway.capture(payment, {
+	idempotencyKey: JSON.stringify([payment.id, eventId]),
+});
+```
+
+Keep guards pure, because the orchestrator can evaluate them again. A receipt holds the handler output and the entity snapshot, so keep secrets and raw payment credentials out of both.
 
 ## Validate payloads
 
-Validate incoming event payloads before your handler executes. NestflowJS accepts your schema library. Guards can see the payload before handler validation, so handle unvalidated input in guards.
-
-### Setup
-
-Provide a `payloadValidator` function when registering the module:
-
-```typescript
-import { WorkflowModule, standardSchemaPayloadValidator } from 'nestflow-js/core';
-
-@Module({
-  imports: [
-    WorkflowModule.register({
-      entities: [{ provide: 'entity.payment', useClass: PaymentEntityService }],
-      workflows: [PaymentWorkflow],
-      payloadValidator: standardSchemaPayloadValidator,
-    }),
-  ],
-})
-export class PaymentModule {}
-```
-
-### Use `@Payload()`
-
-Pass your schema to `@Payload()`:
+Register a `payloadValidator` in `WorkflowModule.register()`, then pass a schema to `@Payload()`. See [PayloadValidator](/docs/api-reference/interfaces#payloadvalidator) for validators and setup.
 
 ```typescript
 import { z } from 'zod';
@@ -97,43 +68,15 @@ import { z } from 'zod';
 const SubmitPaymentSchema = z.object({
 	amount: z.number().positive(),
 	currency: z.string().length(3),
-	paymentMethodId: z.string(),
 });
 
 @OnEvent('payment.initiated')
 async handleInitiated(
-  @Entity() payment: Payment,
-  @Payload(SubmitPaymentSchema) data: z.infer<typeof SubmitPaymentSchema>,
+	@Entity() payment: Payment,
+	@Payload(SubmitPaymentSchema) data: z.infer<typeof SubmitPaymentSchema>,
 ) {
-  // data is validated and typed
-  return { amount: data.amount };
+	return { amount: data.amount };
 }
 ```
 
-If validation fails, the framework throws a `BadRequestException` wrapping the validation error.
-
-For Valibot, ArkType, or Joi, register the [matching validator plugin](/docs/api-reference/interfaces#payloadvalidator) and pass its schema to `@Payload(schema)`.
-
-## Calculate a backoff delay
-
-For custom retry logic outside of `@WithRetry`, use the `RetryBackoff` utility directly:
-
-```typescript
-import { RetryBackoff, RetryStrategy } from 'nestflow-js/core';
-
-const delay = RetryBackoff.calculateDelay(attempt, {
-  maxAttempts: 5,
-  strategy: RetryStrategy.EXPONENTIAL_JITTER,
-  initialDelay: 1000,
-  backoffMultiplier: 2,
-  maxDelay: 30000,
-  jitter: true,
-});
-```
-
-## Related
-
-- [@WithRetry decorator](/docs/api-reference/decorators#withretry)
-- [BackoffRetryConfig interface](/docs/api-reference/interfaces#backoffretryconfig)
-- [Payment with Retry example](/docs/examples/payment-with-retry)
-- [Adapters API](/docs/api-reference/adapters)
+A failed validation throws `InvalidPayloadException`. A redelivery cannot fix it, so broker adapters dead-letter the message.

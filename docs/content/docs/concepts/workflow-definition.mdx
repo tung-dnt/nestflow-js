@@ -1,13 +1,14 @@
 ---
 title: Workflow Definition
-description: The @Workflow decorator is the single source of truth for your state machine - what states exist, how they connect, and what entity service handles persistence.
+description: Declare states, transitions, and the entity service in one @Workflow class.
 ---
 
+## Declare a workflow
 
-## @Workflow Decorator
+Decorate one class with `@Workflow` and add an `@OnEvent` method for every event. One instance serves every entity, so keep per-entity data in the entity.
 
 ```typescript
-import { Workflow, OnEvent, Entity, Payload } from 'nestflow-js/core';
+import { Workflow, OnEvent, Entity } from 'nestflow-js/core';
 
 @Workflow<Order, OrderEvent, OrderStatus>({
   name: 'OrderWorkflow',
@@ -37,7 +38,7 @@ import { Workflow, OnEvent, Entity, Payload } from 'nestflow-js/core';
 })
 export class OrderWorkflow {
   @OnEvent(OrderEvent.Submit)
-  async onSubmit(@Entity() order: Order, @Payload() data: any) {
+  async onSubmit(@Entity() order: Order) {
     return { submittedAt: new Date().toISOString() };
   }
 
@@ -53,36 +54,18 @@ export class OrderWorkflow {
 }
 ```
 
-## Definition Fields
+## Definition fields
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `name` | `string` | Human-readable workflow name (used in logs and to route events when several workflows share an event name) |
-| `version` | `number` | Definition version, default `1`. See [versioned definitions](#versioned-definitions) |
-| `states.finals` | `State[]` | Terminal states — reaching one ends the workflow |
-| `states.idles` | `IdleStateEntry<State, Event>[]` | Idle states — workflow pauses for external input |
-| `states.failed` | `State` | Error fallback state |
-| `transitions` | `WorkflowTransition[]` | Allowed state transitions |
-| `conditions` | `Function[]` | Optional pure guards that apply to every transition |
-| `defaultCallbackTimeout` | `Duration` | Default timeout for idle/no_transition waits |
-| `entityService` | `string` | NestJS DI token for the entity service |
+[`WorkflowDefinition`](/docs/api-reference/interfaces#workflowdefinition) lists every field. Four need a note:
 
-### Idle States with Per-State Timeouts
+- `states.idles` takes a bare state or `{ state, timeout?, onTimeout? }`. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
+- `defaultCallbackTimeout` sets the wait for idle states without their own `timeout`, and for `no_transition` results.
+- `entityService` is the DI token of the [entity service](/docs/concepts/entity-service).
+- `history.payload` needs a `WORKFLOW_HISTORY` provider. See [transition history](/docs/api-reference/workflow-module#transition-history).
 
-Idle states can be bare values or objects with custom timeouts:
+## Versioned definitions
 
-```typescript
-idles: [
-  OrderStatus.Pending,                                    // uses defaultCallbackTimeout
-  { state: OrderStatus.AwaitingApproval, timeout: { hours: 48 }, onTimeout: 'order.expire' },  // 48h, then order.expire
-],
-```
-
-`onTimeout` turns the wait into a transition. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
-
-### Versioned definitions
-
-Register several classes with the same `name` and different `version` values to change a workflow without breaking entities that are in flight. Each class keeps its own transitions and handlers. All versions must use the same entity service.
+Register several classes with the same `name` and different `version` to change a workflow while entities are in flight. Each class has its own transitions and handlers.
 
 ```typescript
 @Workflow({ name: 'OrderWorkflow', version: 1, /* ... */ entityService: 'entity.order' })
@@ -92,9 +75,17 @@ export class OrderWorkflowV1 {}
 export class OrderWorkflowV2 {}
 ```
 
-The orchestrator asks the entity service for `version(entity)` and runs the class with that version. The default is `1`. Stamp the current version when you create the entity, so new entities start on the newest class and old ones finish on theirs. An event that reaches an entity whose version has no handler for it fails with `UnknownWorkflowEventException`.
+The orchestrator runs the class that matches `version(entity)`. Stamp the newest version when you create the entity.
 
-## Module Registration
+```typescript
+version(order: Order): number {
+  return order.definitionVersion;
+}
+```
+
+If the entity's version has no handler for the event, the orchestrator throws `UnknownWorkflowEventException`.
+
+## Register the module
 
 ```typescript
 import { Module } from '@nestjs/common';
@@ -105,39 +96,34 @@ import { WorkflowModule } from 'nestflow-js/core';
     WorkflowModule.register({
       entities: [
         { provide: 'entity.order', useClass: OrderEntityService },
+        { provide: 'entity.payment', useClass: PaymentEntityService },
       ],
-      workflows: [OrderWorkflow],
+      workflows: [OrderWorkflow, PaymentWorkflow],
     }),
   ],
 })
 export class OrderModule {}
 ```
 
-### Multiple Workflows
+Register the entity service in the same `register()` call as the workflow. See the [WorkflowModule API](/docs/api-reference/workflow-module) for the other options.
 
-Register multiple workflows in one module. Each gets its own entity service:
+## Startup checks
 
-```typescript
-WorkflowModule.register({
-  entities: [
-    { provide: 'entity.order', useClass: OrderEntityService },
-    { provide: 'entity.payment', useClass: PaymentEntityService },
-  ],
-  workflows: [OrderWorkflow, PaymentWorkflow],
-})
-```
+The module fails at startup when the definition and handlers disagree.
 
-## Best Practices
-
-1. Store workflow state in your entities, not in workflow classes.
-2. Keep guards pure. Use [`@EventId()`](/docs/api-reference/decorators#eventid) with the entity ID to deduplicate side effects when a handler runs again.
-3. Return serializable handler output that is safe to persist in a transition receipt.
-4. Validate payloads with `@Payload(schema)` and the `payloadValidator` option.
-5. Give each event name one handler per workflow and version. Duplicate handlers fail at startup. Set `workflow` on events whose names several workflows share.
+| Mistake | Error |
+|---------|-------|
+| A transition event has no `@OnEvent` handler | `No handler registered for event: <event> in workflow: <name>` |
+| A transition has an empty `event` array | `Empty transition event list in workflow: <name>` |
+| Two handlers for one event in the same workflow `name` and `version` | `Duplicate workflow event handler detected ...` |
+| Versions of one workflow use different entity services | `Every version of workflow <name> must use the same entity service` |
+| `onTimeout` names an event no transition accepts from that state | `No transition accepts timeout event ...` |
+| `onTimeout` without `timeout` or `defaultCallbackTimeout` | `Idle state <state> sets onTimeout without a timeout ...` |
+| The entity service has no `claimTransition` | `Entity service for workflow <name> must implement claimTransition` |
+| The workflow is request-scoped or transient | `Workflow <name> must be a singleton ...` |
+| `@WithRetry` has a `maxAttempts` that is not a positive integer | `Invalid maxAttempts for event: <event> ...` |
 
 ## Related
 
-- [States and Transitions](/docs/concepts/states-and-transitions) — state categories, conditional transitions, auto-continuation
-- [Events and Handlers](/docs/concepts/events-and-handlers) — `@OnEvent`, `@OnDefault`, parameter injection
-- [Entity Service](/docs/concepts/entity-service) — the persistence interface
-- [WorkflowModule API](/docs/api-reference/workflow-module) — full module reference
+- [States and Transitions](/docs/concepts/states-and-transitions): state categories, guards, auto-continuation
+- [Events and Handlers](/docs/concepts/events-and-handlers): `@OnEvent`, `@OnDefault`, parameter injection

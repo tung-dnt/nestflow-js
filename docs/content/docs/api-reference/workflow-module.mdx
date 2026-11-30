@@ -1,6 +1,6 @@
 ---
 title: WorkflowModule
-description: Register workflows, entity services, and payload validation with NestJS.
+description: Register workflows, entity services, validation, and optional telemetry, history, and codec providers.
 ---
 
 
@@ -14,36 +14,14 @@ import { WorkflowModule } from 'nestflow-js/core';
 
 ### `register(options)`
 
-Registers the workflow module with the provided configuration.
-
-#### Parameters
-
-```typescript
-WorkflowModule.register({
-  imports?: any[];                    // Optional NestJS modules to import
-  entities: Provider<WorkflowEntity>[]; // Entity service providers
-  workflows: Provider[];               // Workflow class providers
-  payloadValidator?: PayloadValidator;  // Optional schema validation function
-  providers?: Provider[];              // Additional providers
-})
-```
-
-Each workflow's `entityService` token must resolve to an `WorkflowEntity` implementation. The orchestrator checks for `claimTransition()` during initialization.
-
-#### Returns
-
-Returns a `DynamicModule` that can be imported into your NestJS module.
-
-#### Example
+Returns a `DynamicModule`. Import it into your NestJS module.
 
 ```typescript
 @Module({
   imports: [
     WorkflowModule.register({
       imports: [DatabaseModule],
-      entities: [
-        { provide: 'entity.order', useClass: OrderEntityService },
-      ],
+      entities: [{ provide: 'entity.order', useClass: OrderEntityService }],
       workflows: [OrderWorkflow],
     }),
   ],
@@ -51,9 +29,31 @@ Returns a `DynamicModule` that can be imported into your NestJS module.
 export class OrderModule {}
 ```
 
+#### Parameters
+
+| Option | Type | Required | Purpose |
+|--------|------|----------|---------|
+| `entities` | `Provider<WorkflowEntity>[]` | yes | Entity services. Each token matches a workflow's `entityService`. |
+| `workflows` | `Provider[]` | yes | Workflow classes. |
+| `imports` | `any[]` | no | Modules your providers need, such as a database module. |
+| `payloadValidator` | [`PayloadValidator`](/docs/api-reference/interfaces#payloadvalidator) | no | Validates `@Payload(schema)` parameters. Without it, schemas are not checked. |
+| `providers` | `Provider[]` | no | Extra providers, such as the tokens below. |
+
+#### DI tokens
+
+Add these under `providers`. All are optional and come from `nestflow-js/core`.
+
+| Token | Provide | Effect |
+|-------|---------|--------|
+| `WORKFLOW_TELEMETRY` | `WorkflowTelemetry` | Receives `log()` and `trace()` records. |
+| `WORKFLOW_HISTORY` | `WorkflowHistory` | Stores and lists transition history. |
+| `WORKFLOW_PAYLOAD_CODEC` | `PayloadCodec` | Encodes outputs and history payloads at rest. |
+
+`register()` binds `payloadValidator` to `WORKFLOW_PAYLOAD_VALIDATOR`. Do not provide that token yourself. With several `register()` calls, each workflow uses the validator, telemetry, history, and codec of its own registration.
+
 ## Transition telemetry
 
-Implement `WorkflowTelemetry` and register the plugin under `WORKFLOW_TELEMETRY` from `nestflow-js/core`:
+Implement `WorkflowTelemetry` and register it under `WORKFLOW_TELEMETRY`:
 
 ```typescript
 WorkflowModule.register({
@@ -63,13 +63,11 @@ WorkflowModule.register({
 });
 ```
 
-You can also import a Nest module that exports the token. Without a provider, no plugin telemetry is sent.
-
-`log()` receives structured facts such as a commit, receipt replay, or retry request. `trace()` receives one completed attempt with its start time, duration, and result. Each record carries the workflow, event, attempt, entity ID, and event ID, and omits payloads and raw errors. The orchestrator does not await the provider or pass it control of dispatch. A host that needs an active span around downstream calls can open it at the dispatch boundary.
+The orchestrator never awaits the plugin, and a plugin error never changes a workflow outcome. Records omit payloads and raw errors. See [WorkflowTelemetry](/docs/api-reference/interfaces#workflowtelemetry) for the record fields.
 
 ## Transition history
 
-Implement `WorkflowHistory` and register it under `WORKFLOW_HISTORY`. With a provider, the orchestrator builds a `WorkflowHistoryEntry` for each commit: workflow, event, event ID, URN, from and to states, outcome, attempt, commit time, and the handler error when the entity moved to its failed state. The entity service stores the entry in the receipt, and the result carries it as `history`, so durable checkpoints keep it too.
+Implement `WorkflowHistory` and register it under `WORKFLOW_HISTORY`:
 
 ```typescript
 WorkflowModule.register({
@@ -79,13 +77,24 @@ WorkflowModule.register({
 });
 ```
 
-`record(entry)` is optional and returns a cold Observable. The orchestrator waits for it before emitting the result, so a failure surfaces to the adapter, and redelivery replays the receipt and records the entry again. Deduplicate by URN, event name, and event ID. Omit `record()` when `list()` reads entries the host already stores, such as receipts or durable checkpoints. `list(urn, limit, cursor)` serves them back; authorize the entity first.
+With a provider, the orchestrator builds one `WorkflowHistoryEntry` per commit and passes it to `commit()`. Your entity service stores it in the receipt. The result carries it as `history`, so durable checkpoints keep it.
 
-Entries omit the event payload unless the workflow sets `history: { payload: true }`. Payloads can hold personal data and make every receipt larger.
+See [`WorkflowHistoryEntry`](/docs/api-reference/interfaces#workflowhistoryentry) for the fields. `history: { payload: true }` adds the event payload, which can hold personal data and enlarges every receipt. Leave it off unless you need it.
+
+| Method | Contract |
+|--------|----------|
+| `record(entry)` | Optional. Returns a cold Observable. The orchestrator waits for it before it emits the result. |
+| `list(urn, limit, cursor?)` | Returns a cold Observable of `{ entries, cursor? }`. `limit` caps one storage page. Authorize the entity first. |
+
+A `record()` failure reaches the adapter. Redelivery records the entry again, so deduplicate by `urn`, `event`, and `eventId`. Omit `record()` when `list()` reads entries the host already stores.
 
 ## Cancellation
 
-Subscribe to `orchestrator.requestCancellation(event, urn, workflow?)` to persist a stop request when the entity provider exposes `cancellation`. The `event` selects the workflow's entity provider. Pass `workflow` when several workflows handle `event`. Requests are idempotent and must be authorized by the host. A cancelled entity rejects new claims with `WorkflowCancelledException` from `nestflow-js/exception`. An already claimed transition can finish, but once cancellation is observed the orchestrator does not emit a continuation. A running handler sees the request when it calls `heartbeat()` from [`@Execution()`](/docs/api-reference/decorators#execution).
+Add a `cancellation` store to your entity service, then subscribe to [`orchestrator.requestCancellation()`](/docs/api-reference/services#requestcancellationevent-urn-workflow). The host must authorize the request.
+
+- A cancelled entity rejects new claims with `WorkflowCancelledException` from `nestflow-js/exception`.
+- A claimed transition can finish, but the orchestrator then throws instead of returning a continuation.
+- A running handler sees the request when it calls `heartbeat()` from [`@Execution()`](/docs/api-reference/decorators#execution).
 
 ## Payload codec
 
@@ -99,32 +108,16 @@ WorkflowModule.register({
 });
 ```
 
-The orchestrator calls `encode()` on each handler output and on each history payload before `commit()`, so receipts and history entries hold only encoded values. It calls `decode()` on outputs it reads from a receipt, so `TransitResult.output` and automatic continuations carry the original value. Entity snapshots are not encoded. Without a provider, values pass through unchanged.
-
-## Architecture
-
-```mermaid
-graph TB
-    A[WorkflowModule] --> B[OrchestratorService]
-    A --> C[RouterFactory]
-    A --> D[Entity Services]
-    A --> F[Workflow Classes]
-    B --> G[Event Processing]
-    B --> H[State Transitions]
-    C --> I[Route Resolution]
-```
+- `encode()` runs on each handler output and each history payload before `commit()`.
+- `decode()` runs on outputs read from a receipt, so `TransitResult.output` and automatic continuations carry the original value.
+- Entity snapshots are not encoded.
+- Without a provider, values pass through unchanged.
 
 ## Exports
 
-The module exports the following services:
-
-- `OrchestratorService` - Main workflow orchestration service
-- `RouterFactory` - Factory for creating router helpers
-- All registered entity services
-- All registered workflow classes
+The module exports `OrchestratorService`, `RouterFactory`, the entity services, workflow classes, and providers you register, and the `WORKFLOW_PAYLOAD_VALIDATOR` token. It does not re-export modules from `imports`. `OrchestratorService` builds the internal workflow registry at startup.
 
 ## Related
 
-- [OrchestratorService](/docs/api-reference/services#orchestratorservice)
-- [WorkflowEntity](/docs/api-reference/interfaces#workflowentity)
-- [PayloadValidator](/docs/api-reference/interfaces#payloadvalidator)
+- [OrchestratorService](/docs/api-reference/services#orchestratorservice): run events and cancel entities
+- [WorkflowEntity](/docs/api-reference/interfaces#workflowentity): the entity service contract

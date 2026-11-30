@@ -1,14 +1,13 @@
 ---
 title: Interfaces
-description: Core interfaces and types used throughout the NestflowJS workflow library.
+description: Field-by-field reference for the types and utilities exported from nestflow-js/core.
 ---
 
+Import every type from `nestflow-js/core`. Exceptions live in [Services](/docs/api-reference/services#errors). `TransitResult` lives in [Adapters](/docs/api-reference/adapters#transitresult).
 
 ## WorkflowEntity
 
-Entity persistence methods return cold Observables that emit exactly once and complete on success. Errors are reported through the Observable. `status()` and `version()` are synchronous accessors. The engine calls only the methods below. Creating and loading entities is your application's own code.
-
-### Signature
+The persistence port your entity service implements. The [entity service guide](/docs/concepts/entity-service) has the storage contract.
 
 ```typescript
 interface WorkflowEntity<T = any, State = string | number> {
@@ -19,11 +18,26 @@ interface WorkflowEntity<T = any, State = string | number> {
 }
 ```
 
-| Method | Returns |
+| Member | Meaning |
 |--------|---------|
-| `claimTransition(urn, receiptKey)` | The claim or receipt for this delivery. `receiptKey` is an opaque string derived from the event name and event ID. |
-| `status(entity)` | The entity's current state. |
-| `version(entity)` | Optional. The workflow definition version the entity was created on. Defaults to `1`. Stamp it when your application creates the entity. |
+| `claimTransition(urn, receiptKey)` | Claims the entity for one delivery, or returns the stored receipt. `receiptKey` is opaque. |
+| `status(entity)` | Synchronous. The entity's current state. |
+| `version(entity)` | Optional. The definition version the entity was created on. Default `1`. |
+| `cancellation` | Optional. Enables [cancellation](/docs/api-reference/workflow-module#cancellation). |
+
+### WorkflowCancellationStore
+
+```typescript
+interface WorkflowCancellationStore {
+	request(urn: string | number): Observable<boolean>;
+	isRequested(urn: string | number): Observable<boolean>;
+}
+```
+
+| Method | Meaning |
+|--------|---------|
+| `request(urn)` | Persists an idempotent stop request. Emits `false` when the entity does not exist. |
+| `isRequested(urn)` | Emits whether a stop request exists. |
 
 ### TransitionClaim
 
@@ -46,17 +60,7 @@ type TransitionClaim<T, State> =
 		};
 ```
 
-| Kind | Meaning |
-|------|---------|
-| `missing` | The entity does not exist. |
-| `busy` | The entity has a live claim and this event has no receipt. |
-| `cancelled` | A persisted cancellation request prevents new claims. |
-| `completed` | This event already committed for this entity. |
-| `acquired` | The caller owns the entity's transition lease. |
-
-`commit()` must verify the owner's token, write the updated entity and receipt, and clear the claim atomically. A prior owner cannot commit after takeover. `release()` clears only the caller's own claim. When `history` is passed, store it in the receipt and return it unchanged from later claims.
-
-`renew()` is optional. It extends the claim's lease and fails if another worker took over. A handler calls it through `heartbeat()` from [`@Execution()`](/docs/api-reference/decorators#execution). Without `renew()`, `heartbeat()` throws `LeaseRenewalUnsupportedException`. A renewed claim still commits under the same ownership check.
+When to return each kind, what `commit()` must do atomically, and what `renew()` does are in [return the right claim](/docs/concepts/entity-service#return-the-right-claim) and [what commit must do](/docs/concepts/entity-service#what-commit-must-do).
 
 ### TransitionReceipt
 
@@ -73,15 +77,16 @@ type TransitionCompletion =
 	| { kind: 'exhausted' };
 ```
 
-`entity` is the snapshot at commit, not the current entity. `applied` records the handler output. `unretriable` records an `UnretriableException`. `exhausted` records a handler failure on the last allowed attempt. Entity snapshots and handler output must be serializable and safe to persist.
-
-See the [entity service storage requirements](/docs/concepts/entity-service) and the [DynamoDB implementation](https://github.com/tung-dnt/nestflow-js/blob/main/examples/lambda-order-state-machine/src/order/order-entity.service.ts).
+| Field or kind | Meaning |
+|---------------|---------|
+| `entity` | The snapshot at commit. |
+| `applied` | The handler finished. `output` is its return value. |
+| `unretriable` | The handler threw `UnretriableException`. |
+| `exhausted` | The handler failed on its last allowed attempt. |
 
 ## WorkflowEvent
 
-Interface for workflow events.
-
-### Signature
+The envelope you pass to `OrchestratorService.transit()`.
 
 ```typescript
 interface WorkflowEvent<T = any> {
@@ -96,155 +101,129 @@ interface WorkflowEvent<T = any> {
 }
 ```
 
-### Properties
-
-- `event`: Event name that triggers a transition (e.g., 'order.submit')
-- `workflow?`: Workflow name. Set it only when several workflows handle the same event name. Automatic continuations and timeout events set it for you.
-- `urn`: Unique resource name identifying the entity
-- `eventId`: Non-blank delivery ID. Reuse it for every retry and redelivery of the same logical event. Do not reuse it for a different event on the same entity.
-- `payload?`: Optional event payload data
-- `attempt`: Zero-based retry attempt number, managed by the adapter.
-- `redelivery?`: How many times a broker adapter deferred this event because the entity was busy, missing, or in another state. Managed by the adapter.
-- `timeoutOf?`: Set on a timeout event. The idle state it expires. An entity that has left that state ignores the event. Managed by the orchestrator.
-
-### Example
-
-```typescript
-const event: WorkflowEvent = {
-	event: 'order.submit',
-	urn: 'order-12345',
-	eventId: 'submit-command-456',
-	payload: {
-		items: ['item1', 'item2'],
-		total: 150,
-	},
-	attempt: 0,
-};
-```
+| Field | Meaning |
+|-------|---------|
+| `event` | Event name that matches a transition's `event`. |
+| `workflow` | Workflow name. Selects one workflow when several handle the event name. |
+| `urn` | Unique ID of the entity. |
+| `eventId` | Non-blank delivery ID. See [event IDs](/docs/concepts/events-and-handlers#event-ids). |
+| `payload` | Handler and guard data. |
+| `attempt` | Zero-based retry counter. The adapter sets it. |
+| `redelivery` | Count of broker deferrals while the entity was busy, missing, or in another state. The adapter sets it. |
+| `timeoutOf` | The idle state a timeout event expires. The orchestrator sets it. |
 
 ## WorkflowDefinition
 
-Interface for workflow definitions.
-
-### Signature
+The object you pass to [`@Workflow`](/docs/api-reference/decorators#workflow).
 
 ```typescript
 interface WorkflowDefinition<T, Event, State> {
-  name: string;
-  version?: number;
-  states: {
-    finals: State[];
-    idles: IdleStateEntry<State, Event>[];
-    failed: State;
-  };
-  defaultCallbackTimeout?: Duration;
-  transitions: WorkflowTransition<T, Event, State, any>[];
-  conditions?: (<P>(entity: T, payload?: P | T | object | string) => boolean)[];
-  entityService: string;
+	name: string;
+	version?: number;
+	states: {
+		finals: State[];
+		idles: IdleStateEntry<State, Event>[];
+		failed: State;
+	};
+	defaultCallbackTimeout?: Duration;
+	transitions: WorkflowTransition<T, Event, State, any>[];
+	conditions?: (<P>(entity: T, payload?: P | T | object | string) => boolean)[];
+	entityService: string;
+	history?: { payload?: boolean };
 }
 ```
 
-### Properties
+| Field | Type | Default | Meaning |
+|-------|------|---------|---------|
+| `name` | `string` | required | Workflow name. Classes that share a `name` must differ in `version`. |
+| `version` | `number` | `1` | Definition version. See [versioned definitions](/docs/concepts/workflow-definition#versioned-definitions). |
+| `states.finals` | `State[]` | required | Terminal states. |
+| `states.idles` | [`IdleStateEntry[]`](#idlestateentry) | required | States that wait for an external event. |
+| `states.failed` | `State` | required | State committed after a terminal handler failure. |
+| `defaultCallbackTimeout` | [`Duration`](#duration) | none | Timeout for idle and `no_transition` states without their own `timeout`. |
+| `transitions` | [`WorkflowTransition[]`](#workflowtransition) | required | Allowed transitions. |
+| `conditions` | `((entity, payload?) => boolean)[]` | none | Pure global guards. All must pass for any transition. |
+| `entityService` | `string` | required | Injection token of the entity service. |
+| `history.payload` | `boolean` | `false` | Store each event payload in its [history entry](#workflowhistory). |
 
-- `name`: Workflow name
-- `version?`: Definition version, default `1`. Classes that share a `name` must differ in `version`. The entity service's `version(entity)` picks the class that handles an entity.
-- `states`: State configuration
-  - `finals`: Terminal states where the workflow is considered complete
-  - `idles`: Idle states (waiting for external events). Each entry can be a bare state value or an object with a per-state callback timeout and an `onTimeout` event (see [IdleStateEntry](#idlestateentry))
-  - `failed`: State committed for an unretriable handler error or when the last allowed handler attempt fails
-- `defaultCallbackTimeout?`: Default timeout applied to all idle states that do not specify their own timeout (see [Duration](#duration))
-- `transitions`: Array of transition definitions
-- `conditions?`: Optional pure global guards that must all pass for a transition to proceed
-- `entityService`: Injection token for the entity service
-
-### Example
-
-```typescript
-const orderWorkflow: WorkflowDefinition<Order, OrderEvent, OrderStatus> = {
-  name: 'order-workflow',
-  states: {
-    finals: [OrderStatus.Completed, OrderStatus.Cancelled],
-    idles: [
-      OrderStatus.Pending,
-      { state: OrderStatus.AwaitingPayment, timeout: { minutes: 30 } },
-    ],
-    failed: OrderStatus.Failed,
-  },
-  defaultCallbackTimeout: { hours: 1 },
-  transitions: [
-    {
-      event: OrderEvent.Submit,
-      from: [OrderStatus.Pending],
-      to: OrderStatus.Processing,
-    },
-  ],
-  entityService: 'OrderEntityService',
-};
-```
-
-## WorkflowTransition
-
-Interface for transition event definitions.
-
-### Signature
+### WorkflowTransition
 
 ```typescript
 interface WorkflowTransition<T, Event, State = string, P = unknown> {
-  event: Event;
-  from: State[];
-  to: State;
-  conditions?: ((entity: T, payload?: P) => boolean)[];
+	event: Event | Event[];
+	from: State | State[];
+	to: State;
+	conditions?: ((entity: T, payload?: P) => boolean)[];
 }
 ```
 
-### Properties
+| Field | Meaning |
+|-------|---------|
+| `event` | One event or an array of events that trigger the transition. |
+| `from` | One source state or an array of source states. |
+| `to` | Target state. |
+| `conditions` | Optional [guards](/docs/concepts/states-and-transitions#guards). |
 
-- `event`: Event that triggers the transition
-- `from`: Array of source states
-- `to`: Target state
-- `conditions?`: Optional pure guards that must all return `true`
-
-### Example
+### IdleStateEntry
 
 ```typescript
-{
-  event: 'order.submit',
-  from: [OrderStatus.Pending],
-  to: OrderStatus.Processing,
-  conditions: [
-    (entity: Order, payload?: any) => entity.items.length > 0,
-    (entity: Order, payload?: any) => entity.totalAmount > 0,
-  ],
-}
+type IdleStateEntry<State, Event = string> = State | { state: State; timeout?: Duration; onTimeout?: Event };
 ```
+
+| Field | Meaning |
+|-------|---------|
+| `state` | The idle state. |
+| `timeout` | Overrides `defaultCallbackTimeout` for this state. |
+| `onTimeout` | Event the workflow receives when the wait ends. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts). |
+
+```typescript
+const idles: IdleStateEntry<OrderStatus>[] = [
+	OrderStatus.Pending,
+	{ state: OrderStatus.AwaitingPayment, timeout: { minutes: 30 }, onTimeout: OrderEvent.Expire },
+];
+```
+
+## Duration
+
+Fields are optional and additive.
+
+```typescript
+interface Duration {
+	hours?: number;
+	minutes?: number;
+	seconds?: number;
+}
+
+function durationToMs(duration: Duration): number;
+```
+
+`durationToMs` returns the sum in milliseconds. Missing fields count as `0`.
 
 ## BackoffRetryConfig
 
-Interface for retry configuration with backoff strategies.
-
-### Signature
+The option object for [`@WithRetry`](/docs/api-reference/decorators#withretry).
 
 ```typescript
 interface BackoffRetryConfig {
-  maxAttempts: number;
-  strategy?: RetryStrategy;
-  initialDelay?: number;
-  backoffMultiplier?: number;
-  maxDelay?: number;
-  jitter?: boolean | number;
+	maxAttempts: number;
+	strategy?: RetryStrategy;
+	initialDelay?: number;
+	backoffMultiplier?: number;
+	maxDelay?: number;
+	jitter?: boolean | number;
 }
 ```
 
-### Properties
+| Field | Type | Default | Meaning |
+|-------|------|---------|---------|
+| `maxAttempts` | `number` | required | Total attempts, including the first. A positive safe integer. |
+| `strategy` | `RetryStrategy` | `EXPONENTIAL_JITTER` | Backoff strategy. |
+| `initialDelay` | `number` | `1000` | Base delay in milliseconds. |
+| `backoffMultiplier` | `number` | `2` | Multiplier per attempt. |
+| `maxDelay` | `number` | `60000` | Delay cap in milliseconds. |
+| `jitter` | `boolean \| number` | `true` | `true` is full jitter. A number from `0` to `1` is partial jitter. |
 
-- `maxAttempts`: Positive safe integer. Maximum total attempts, including the initial attempt.
-- `strategy?`: Backoff strategy from the `RetryStrategy` enum (defaults to `EXPONENTIAL_JITTER`)
-- `initialDelay?`: Initial delay in milliseconds (defaults to 1000)
-- `backoffMultiplier?`: Multiplier applied to the delay on each retry (defaults to 2)
-- `maxDelay?`: Maximum delay cap in milliseconds (defaults to 60000)
-- `jitter?`: Jitter configuration. `true` for full jitter, or a number between 0 and 1 for partial jitter
-
-### RetryStrategy Enum
+### RetryStrategy
 
 ```typescript
 enum RetryStrategy {
@@ -254,141 +233,173 @@ enum RetryStrategy {
 }
 ```
 
-- `FIXED`: Constant delay between retries (`initialDelay` used every time)
-- `EXPONENTIAL`: Delay increases exponentially (`initialDelay * backoffMultiplier^attempt`), capped at `maxDelay`
-- `EXPONENTIAL_JITTER`: Exponential backoff with randomized jitter to avoid thundering herd problems
+`base` is `min(initialDelay * backoffMultiplier^attempt, maxDelay)`. `attempt` is zero-based.
 
-### Example
+| Strategy | Delay |
+|----------|-------|
+| `FIXED` | `initialDelay` every time. |
+| `EXPONENTIAL` | `base`. |
+| `EXPONENTIAL_JITTER` | Full jitter (`jitter: true`): random between `0` and `base`. Partial jitter (`jitter: 0.2`): `base` plus or minus 20%. |
 
-```typescript
-const retryConfig: BackoffRetryConfig = {
-	maxAttempts: 5,
-	strategy: RetryStrategy.EXPONENTIAL_JITTER,
-	initialDelay: 1000,
-	backoffMultiplier: 2,
-	maxDelay: 30000,
-	jitter: true,
-};
-```
-
-## IdleStateEntry
-
-A type representing an idle state entry in a workflow definition. It can be either a bare state value or an object pairing the state with a per-state callback timeout.
-
-### Signature
+### RetryBackoff
 
 ```typescript
-type IdleStateEntry<State, Event = string> = State | { state: State; timeout?: Duration; onTimeout?: Event };
+RetryBackoff.calculateDelay(attempt: number, config: BackoffRetryConfig): number
 ```
 
-When specified as an object, the `timeout` field overrides the workflow's `defaultCallbackTimeout` for that particular idle state. `onTimeout` names the event the workflow receives when the wait passes without another event. A transition must accept that event from `state`, and the state needs a `timeout` or the workflow a `defaultCallbackTimeout`. The application fails at startup otherwise. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
-
-### Example
-
-```typescript
-const idles: IdleStateEntry<OrderStatus>[] = [
-  OrderStatus.Pending,                                          // uses defaultCallbackTimeout
-  { state: OrderStatus.AwaitingPayment, timeout: { minutes: 30 } }, // 30-minute timeout
-  { state: OrderStatus.AwaitingShipment, timeout: { hours: 2 } },   // 2-hour timeout
-];
-```
-
-## Duration
-
-A human-readable duration used for timeout configuration. All fields are optional and additive.
-
-### Signature
-
-```typescript
-interface Duration {
-  hours?: number;
-  minutes?: number;
-  seconds?: number;
-}
-```
-
-### Properties
-
-- `hours?`: Number of hours
-- `minutes?`: Number of minutes
-- `seconds?`: Number of seconds
-
-### Example
-
-```typescript
-// 1 hour and 30 minutes
-const timeout: Duration = { hours: 1, minutes: 30 };
-
-// 90 seconds
-const shortTimeout: Duration = { seconds: 90 };
-
-// 2 hours, 15 minutes, and 30 seconds
-const preciseTimeout: Duration = { hours: 2, minutes: 15, seconds: 30 };
-```
+Returns the delay in milliseconds for a zero-based `attempt`.
 
 ## PayloadValidator
 
-A user-supplied function that validates a payload against a schema. This type is schema-library agnostic and works with Zod, Joi, class-validator, or any other validation library.
-
-### Signature
+Validates a payload against the schema of `@Payload(schema)`.
 
 ```typescript
 type PayloadValidator = (schema: unknown, payload: unknown) => unknown;
 ```
 
-### Parameters
+| Argument | Meaning |
+|----------|---------|
+| `schema` | The value passed to `@Payload(schema)`. |
+| `payload` | The incoming payload. |
 
-- `schema`: The validation schema (e.g., a Zod schema, Joi schema, or class-validator class)
-- `payload`: The payload to validate
+Return the validated payload or a promise for it. The handler receives that value. A throw or rejection raises `InvalidPayloadException` and the handler does not run.
 
-**Returns**: The validated payload or a promise for it. If validation throws or rejects, the handler does not run.
+Register it with the `payloadValidator` option of `WorkflowModule.register()`. Without one, schemas are ignored.
 
-Provided via the `payloadValidator` option in `WorkflowModule.register()`.
-
-### Example
+| Validator | Import | Schema library |
+|-----------|--------|----------------|
+| `standardSchemaPayloadValidator` | `nestflow-js/core` | Any [Standard Schema](https://standardschema.dev) v1 library, such as Zod, Valibot, or ArkType. Install the library yourself. |
+| `joiPayloadValidator` | `@nestflow-js/validator-joi` | Joi 18 (`joi` is a peer dependency). |
 
 ```typescript
-import { WorkflowModule, standardSchemaPayloadValidator } from 'nestflow-js/core';
-
-WorkflowModule.register({
-  entities: [orderEntityProvider],
-  workflows: [OrderWorkflow],
-  payloadValidator: standardSchemaPayloadValidator,
-});
+WorkflowModule.register({ entities, workflows, payloadValidator: standardSchemaPayloadValidator });
 ```
 
-`standardSchemaPayloadValidator` validates any [Standard Schema](https://standardschema.dev) v1 schema, including Zod 4, Valibot 1, and ArkType 2. Install the schema library; no plugin package is needed.
-
-Joi schemas use the `@nestflow-js/validator-joi` package with the `joi` 18 peer library. Import `joiPayloadValidator` from it. For other formats, supply a custom `payloadValidator`.
+For another format, write your own function with the `PayloadValidator` signature.
 
 ## WorkflowExecution
 
-The value that [`@Execution()`](/docs/api-reference/decorators#execution) injects into a handler.
+The value [`@Execution()`](/docs/api-reference/decorators#execution) injects.
 
 ```typescript
 interface WorkflowExecution {
-  signal: AbortSignal;
-  heartbeat(): Promise<void>;
+	signal: AbortSignal;
+	heartbeat(): Promise<void>;
 }
 ```
 
-`signal` aborts with the timeout, lease-loss, or cancellation error. `heartbeat()` renews the claim's lease and checks for cancellation. It throws the abort reason once the signal has aborted. JavaScript cannot preempt a handler, so the handler must check `signal` to stop early.
+| Member | Meaning |
+|--------|---------|
+| `signal` | Aborts with the timeout, lease-loss, or cancellation error. |
+| `heartbeat()` | Renews the lease and checks for cancellation. Throws the abort reason once the signal aborted. |
+
+See [long-running handlers](/docs/concepts/events-and-handlers#long-running-handlers).
 
 ## PayloadCodec
 
-Encodes handler outputs and history payloads before the entity service stores them, and decodes outputs read back from receipts. Use it to encrypt personal data at rest or to move large values to object storage.
+Encodes handler outputs and history payloads before storage. Decodes outputs read from receipts.
 
 ```typescript
 interface PayloadCodec {
-  encode(value: unknown): unknown | Promise<unknown>;
-  decode(stored: unknown): unknown | Promise<unknown>;
+	encode(value: unknown): unknown | Promise<unknown>;
+	decode(stored: unknown): unknown | Promise<unknown>;
 }
 ```
 
-`decode(encode(value))` must equal `value`. Register the codec under `WORKFLOW_PAYLOAD_CODEC` from `nestflow-js/core`. See [payload codec](/docs/api-reference/workflow-module#payload-codec).
+`decode(encode(value))` must equal `value`. See [payload codec](/docs/api-reference/workflow-module#payload-codec) to register it.
 
-## Related
+## WorkflowHistory
 
-- [Workflow Module](/docs/api-reference/workflow-module)
-- [Decorators](/docs/api-reference/decorators)
-- [Services](/docs/api-reference/services)
+Host-provided transition history. See [transition history](/docs/api-reference/workflow-module#transition-history) to register it.
+
+```typescript
+interface WorkflowHistory {
+	record?(entry: WorkflowHistoryEntry): Observable<void>;
+	list(urn: string | number, limit: number, cursor?: string): Observable<WorkflowHistoryPage>;
+}
+
+interface WorkflowHistoryPage {
+	entries: WorkflowHistoryEntry[];
+	cursor?: string;
+}
+```
+
+| Member | Meaning |
+|--------|---------|
+| `record(entry)` | Optional. Receives each committed entry at least once. |
+| `list(urn, limit, cursor?)` | Returns one storage page. `limit` caps the page size. |
+
+### WorkflowHistoryEntry
+
+```typescript
+interface WorkflowHistoryEntry {
+	workflow: string;
+	event: string;
+	eventId: string;
+	urn: string | number;
+	from: string | number;
+	to: string | number;
+	outcome: TransitionCompletion['kind'];
+	attempt: number;
+	committedAtMs: number;
+	error?: { name: string; message: string };
+	payload?: unknown;
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `workflow`, `event`, `eventId`, `urn` | Identify the transition. |
+| `from`, `to` | States before and after. |
+| `outcome` | `applied`, `unretriable`, or `exhausted`. |
+| `attempt` | Zero-based attempt that committed. |
+| `committedAtMs` | Commit time in epoch milliseconds. |
+| `error` | The handler failure that moved the entity to its failed state. |
+| `payload` | The event payload. Only with `history: { payload: true }`. |
+
+## WorkflowTelemetry
+
+Host-provided telemetry. See [transition telemetry](/docs/api-reference/workflow-module#transition-telemetry) to register it.
+
+```typescript
+interface WorkflowTelemetry {
+	log(entry: TransitionLog): void | Promise<void>;
+	trace(entry: TransitionTrace): void | Promise<void>;
+}
+```
+
+```typescript
+interface TransitionTelemetryContext {
+	workflow: string;
+	event: string;
+	attempt: number;
+	urn: string | number;
+	eventId: string;
+}
+
+type TransitionLog = TransitionTelemetryContext & TransitionFact;
+
+type TransitionFact =
+	| { kind: 'claim_busy' | 'commit_unconfirmed' | 'retry_requested' }
+	| { kind: 'receipt_replayed'; outcome: TransitionCompletion['kind'] }
+	| {
+			kind: 'transition_committed';
+			from: string | number;
+			to: string | number;
+			outcome: TransitionCompletion['kind'];
+		};
+
+interface TransitionTrace extends Partial<TransitionTelemetryContext> {
+	startedAtMs: number;
+	durationMs: number;
+	outcome: TransitResult['status'] | 'retry' | 'error';
+}
+```
+
+| `TransitionFact.kind` | Meaning |
+|-----------------------|---------|
+| `claim_busy` | Another worker holds the claim. |
+| `commit_unconfirmed` | `commit()` failed and the outcome is unknown. |
+| `retry_requested` | The attempt failed with budget left. |
+| `receipt_replayed` | A stored receipt answered the event. The handler did not run. |
+| `transition_committed` | The entity moved from `from` to `to`. |

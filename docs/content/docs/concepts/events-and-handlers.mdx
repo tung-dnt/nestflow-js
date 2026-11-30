@@ -1,120 +1,84 @@
 ---
 title: Events and Handlers
-description: Events trigger state transitions. Handlers run your business logic when a transition fires. NestflowJS discovers and wires everything automatically.
+description: Events trigger transitions. Handlers hold your logic and run when a transition fires.
 ---
 
+## Event IDs
 
-## Event identity
+Every [`WorkflowEvent`](/docs/api-reference/interfaces#workflowevent) needs a non-blank `eventId`. Otherwise `BadRequestException` is thrown.
 
-Every [`WorkflowEvent`](/docs/api-reference/interfaces#workflowevent) has an `eventId`. Reuse the ID for retries and redeliveries of the same event. Never reuse it for a different event on the same entity. Auto-continuations have their own stable IDs, supplied in `nextEvent`.
+- Reuse the ID for a retry or redelivery of the same event.
+- Never reuse it for a new delivery of the same event name on the same entity. The orchestrator replays the receipt and skips the handler.
+- Leave the derived IDs on `nextEvent` and `timeoutEvent` alone.
+
+A crash before commit reruns the handler with the same event ID. Pass the event ID and entity ID to every external write as the idempotency key.
 
 ## @OnEvent
 
-`@OnEvent` binds a method to an event name. The orchestrator runs the handler after it acquires a claim and finds a valid transition:
+Every transition `event` needs one handler. See [startup checks](/docs/concepts/workflow-definition#startup-checks).
 
-```typescript
-@OnEvent('order.submit')
-async onSubmit(@Entity() order: Order) {
-	return { orderId: order.id };
-}
-```
+The return value is the handler output. The receipt stores it, so a replay returns the same value. `transit()` returns it as `output` on the [transit result](/docs/api-reference/adapters#transitresult). An auto-continuation passes it on as `payload`. Return only serializable data.
 
-The orchestrator stores the handler output in the transition receipt and returns it as `output` on the [transit result](/docs/api-reference/adapters#transitresult). A replay from the receipt returns the same value. If the workflow continues automatically, the output becomes the next event's payload. Return only serializable data that is safe to persist.
+Set [`workflow`](/docs/api-reference/interfaces#workflowevent) on the event when several workflows handle its name, or `UnknownWorkflowEventException` fails it. Continuations and timeout events set it for you.
 
-**Constraint:** One workflow class, identified by its `name` and `version`, has one handler per event name. A duplicate throws at startup. Different workflows can handle the same event name. Set [`workflow`](/docs/api-reference/interfaces#workflowevent) on the event to pick one. Without it, an event that several workflows handle fails with `UnknownWorkflowEventException`. Automatic continuations and timeout events set `workflow` for you.
+## Handler parameters
 
-## Parameter Injection
-
-### @Entity()
-
-Injects the entity snapshot from the transition claim:
-
-```typescript
-@OnEvent('order.submit')
-async onSubmit(@Entity() order: Order) {
-  console.log('Processing order:', order.id);
-  return order;
-}
-```
-
-### @Payload(schema?)
-
-Injects the event payload. Optionally pass a schema for validation:
+Decorate parameters with [`@Entity()`, `@Payload()`, `@EventId()`, or `@Execution()`](/docs/api-reference/decorators) in any order. A handler with none receives one `{ entity, payload }` argument. `@Payload(schema)` needs a registered [`payloadValidator`](/docs/api-reference/interfaces#payloadvalidator), or the schema is ignored.
 
 ```typescript
 @OnEvent('order.submit')
 async onSubmit(
-  @Entity() order: Order,
-  @Payload(SubmitOrderDto) data: SubmitOrderDto,
+	@Entity() order: Order,
+	@Payload(SubmitOrderDto) data: SubmitOrderDto,
+	@EventId() eventId: string,
 ) {
-  // data is validated via the PayloadValidator provided in WorkflowModule.register()
-  return order;
+	await this.payments.capture(order, { idempotencyKey: JSON.stringify([order.id, eventId]) });
+	return { orderId: order.id };
 }
 ```
 
-### @EventId()
-
-Injects the stable delivery ID. Combine it with the entity ID for downstream idempotency when calling a payment service or another system with side effects. A crash before the transition commits can cause the handler to run again.
-
-If the handler has no parameter decorators, it receives `{ entity, payload }` as a single argument.
-
-### @Execution()
-
-Injects `{ signal, heartbeat() }` for [long-running handlers](#long-running-handlers).
-
 ## Long-running handlers
 
-The claim's lease lasts a fixed time. A handler that outlives it can lose the claim, and another worker can then run the same event. Three tools keep a slow handler safe:
+A handler that outlives its claim's lease can lose the claim, and another worker can run the same event.
 
-- `@OnEvent(event, { timeout })` bounds the attempt. When the time passes, the `@Execution()` signal aborts and the attempt fails with `HandlerTimeoutException`. The failure follows the [retry rules](/docs/recipes/retry-and-error-handling#classify-failures).
-- `heartbeat()` renews the claim's lease. It needs an entity service whose claim implements `renew()`. Otherwise it throws `LeaseRenewalUnsupportedException`.
-- `heartbeat()` also checks for a cancellation request. A handler that sees one stops without committing a failure, and the delivery is dropped.
+- `@OnEvent(event, { timeout })` bounds the attempt. At the deadline the `@Execution()` signal aborts and the attempt fails with `HandlerTimeoutException`. The [retry rules](/docs/recipes/retry-and-error-handling#classify-failures) apply.
+- `heartbeat()` renews the claim. A claim without `renew()` makes it throw `LeaseRenewalUnsupportedException`.
+- `heartbeat()` also checks for a cancellation request. The handler stops without a failure commit and the delivery is dropped.
 
 ```typescript
 @OnEvent('report.build', { timeout: { minutes: 10 } })
 async build(@Entity() report: Report, @Execution() { signal, heartbeat }: WorkflowExecution) {
-  for (const chunk of report.chunks) {
-    signal.throwIfAborted();
-    await render(chunk, { signal });
-    await heartbeat();
-  }
+	for (const chunk of report.chunks) {
+		signal.throwIfAborted();
+		await render(chunk, { signal });
+		await heartbeat();
+	}
 }
 ```
 
-When `heartbeat()` finds the lease lost or cancellation requested, it aborts the signal and throws. Call it between units of work, and pass `signal` to the I/O the handler starts.
+`heartbeat()` aborts the signal and throws when the lease is lost or cancellation is requested. Call it between units of work and pass `signal` to the I/O you start.
 
-**JavaScript cannot preempt a handler.** A handler that ignores `signal` keeps running after its attempt has failed. Its side effects can then overlap with the next attempt, so make them idempotent with [`@EventId()`](#eventid).
+JavaScript cannot preempt a handler. One that ignores `signal` keeps running after its attempt fails, so its side effects can overlap the next attempt. Make them idempotent with `@EventId()`.
 
 ## @OnDefault
 
-Runs before `BadRequestException` when a known event has no valid transition. If guards reject an otherwise matching transition in an idle state, the orchestrator returns `idle` instead.
+Runs when a known event has no valid transition. Afterwards the orchestrator throws `NoMatchingTransitionException`.
 
 ```typescript
 @OnDefault
 async fallback(entity: Order, event: string, payload?: any) {
-  console.warn(`Unhandled event: ${event} for order ${entity.id}`);
-  return entity;
+	console.warn(`Unhandled event: ${event} for order ${entity.id}`);
+	return entity;
 }
 ```
 
-One per workflow class. No parentheses needed.
-
-## Auto-Discovery
-
-You don't manually register handlers. When NestJS initializes:
-
-1. `OrchestratorService` implements `OnModuleInit`
-2. Scans all providers via `DiscoveryService.getProviders()`
-3. Reads `@Workflow` metadata from each class
-4. Reads `@OnEvent` metadata for handler registrations
-5. Resolves each entity service by its DI token in the module that provides the workflow
-6. Builds a routing table: event name → handler + definition + entity service
-
-This is fully automatic — decorate your classes, register them in `WorkflowModule.register()`, and everything is wired.
+- Write it without parentheses. A class keeps its first one.
+- The orchestrator ignores the return value and commits nothing.
+- It does not run for unknown events. An idle state whose guards rejected the event returns `idle` and skips it.
+- A broker adapter can redeliver the event, so keep it idempotent.
 
 ## Related
 
-- [States and Transitions](/docs/concepts/states-and-transitions) — how transitions define the legal moves
-- [Workflow Definition](/docs/concepts/workflow-definition) — the `@Workflow` decorator
-- [Entity Service](/docs/concepts/entity-service) — the persistence interface
-- [Decorators API](/docs/api-reference/decorators) — full decorator reference
+- [States and Transitions](/docs/concepts/states-and-transitions): how transitions define the legal moves
+- [Entity Service](/docs/concepts/entity-service): the persistence interface
+- [Decorators API](/docs/api-reference/decorators): full decorator reference

@@ -1,9 +1,9 @@
 ---
 title: Durable Lambda Adapter
-description: Run workflows on AWS Durable Lambda with transition checkpoints, callbacks, and classified retries.
+description: Run workflows on AWS Durable Lambda with checkpointed transitions, callbacks, and classified retries.
 ---
 
-`createDurableLambdaHandler` runs your workflow on the [AWS Lambda Durable Execution SDK](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution.html). A durable execution can span multiple Lambda invocations. On replay, the SDK returns the results of completed step checkpoints.
+`createDurableLambdaHandler` runs your workflow on the [AWS Lambda Durable Execution SDK](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution.html). One durable execution can span many Lambda invocations. On replay, the SDK returns each completed step's stored result.
 
 ## Setup
 
@@ -17,19 +17,24 @@ const app = await NestFactory.createApplicationContext(AppModule);
 export const handler = createDurableLambdaHandler(app, withDurableExecution);
 ```
 
-### Parameters
-- `app`: NestJS application context containing the workflow module.
-- `withDurableExecution`: The `withDurableExecution` function from `@aws/durable-execution-sdk-js`.
-- `options?`: Hooks for callbacks and rollover.
+```typescript
+createDurableLambdaHandler(app, withDurableExecution, options?: DurableLambdaHandlerOptions)
+```
 
-| Option                                         | Purpose                                                                                                                                         |
-| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| `onCallback({ urn, state, callbackId, kind })` | Persist or publish each callback ID so your backend can resume the entity. It runs at least once per wait. `kind` is `idle` or `no_transition`. |
-| `rollover: { maxIterations, start }`           | Bound one execution's history. See [roll over a long-lived entity](#roll-over-a-long-lived-entity).                                             |
+| Parameter | Description |
+|-----------|-------------|
+| `app` | NestJS application context that contains the workflow module |
+| `withDurableExecution` | The function of that name from `@aws/durable-execution-sdk-js` |
+| `options` | Optional hooks, below |
+
+| Option | Description |
+|--------|-------------|
+| `onCallback({ urn, state, callbackId, kind })` | Persist or publish each callback ID so your backend can resume the entity. Runs at least once per wait. `kind` is `idle` or `no_transition`. |
+| `rollover: { maxIterations, start }` | Bound one execution's history. See [roll over a long-lived entity](#roll-over-a-long-lived-entity). |
 
 ## Execution loop
 
-The adapter subscribes to each `transitAttempt()` Observable with `firstValueFrom` inside `ctx.step()`. The SDK checkpoints the result, not the Observable. The adapter controls handler retries. The step's own SDK retry covers only a busy claim: see [retry integration](#retry-integration).
+The adapter runs each `transitAttempt()` inside `ctx.step()`, and the SDK checkpoints the result. It extends [`BaseWorkflowAdapter`](/docs/api-reference/adapters#baseworkflowadapter), which sets the loop limit.
 
 ```mermaid
 flowchart TD
@@ -45,13 +50,21 @@ flowchart TD
     C -->|error| H[Propagate error]
 ```
 
-`continued` supplies the next event. The adapter waits for a callback on `idle` and `no_transition`. On `final`, it returns `{ urn, status: 'completed', state }`. If the handler threw `UnretriableException`, `state` is the configured failed state.
+A `final` result returns `{ urn, status: 'completed', state }`. After an `UnretriableException`, `state` is the failed state.
 
-The adapter throws an `Error` that names the last event once more than 1000 `continued` results arrive in a row, so two automatic transitions that point at each other cannot loop forever. An `idle` or `no_transition` result starts the count again, so a long-lived entity can take any number of external events.
+Drain in-flight executions before you change replay behavior. Keep running executions on the version they started with.
 
 ## Initial event
 
-Pass a `DurableWorkflowEvent` with the target entity's `urn`, the first event name in `initialEvent`, and a stable `eventId`. The event `payload` is optional:
+Invoke the function with a `DurableWorkflowEvent`:
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `urn` | Yes | Entity ID |
+| `initialEvent` | Yes | First event name |
+| `eventId` | Yes | Non-blank stable ID of this event |
+| `payload` | No | Event payload |
+| `workflow` | No | Workflow name. Needed only when several workflows handle `initialEvent`. |
 
 ```json
 {
@@ -61,13 +74,15 @@ Pass a `DurableWorkflowEvent` with the target entity's `urn`, the first event na
 }
 ```
 
-Reuse the producer's `eventId` when you redeliver the same logical event for that entity. Do not reuse an ID for a different event on the same entity.
+Reuse the `eventId` when you redeliver the same event for that entity. Never reuse it for a different event on the same entity.
 
 ## Idle state callbacks
 
-When an event leaves the workflow idle or without an automatic transition, the adapter registers a callback with `ctx.waitForCallback()`. The Lambda invocation can return while the durable execution waits for the callback.
+When an event leaves the workflow idle, or with no automatic transition, the adapter registers a callback with `ctx.waitForCallback()`. The invocation can end while the execution waits.
 
 ### Resuming via callback
+
+Send the next event to the callback ID that `onCallback` gave you:
 
 ```typescript
 import { LambdaClient, SendDurableExecutionCallbackSuccessCommand } from '@aws-sdk/client-lambda';
@@ -75,7 +90,7 @@ import { LambdaClient, SendDurableExecutionCallbackSuccessCommand } from '@aws-s
 const lambda = new LambdaClient({});
 
 await lambda.send(new SendDurableExecutionCallbackSuccessCommand({
-  CallbackId: callbackId,  // logged by the adapter when it paused
+  CallbackId: callbackId,
   Result: JSON.stringify({
     event: 'order.created',
     payload: { approved: true },
@@ -83,44 +98,43 @@ await lambda.send(new SendDurableExecutionCallbackSuccessCommand({
 }));
 ```
 
-The callback result contains `event` and, if needed, `payload`. Do not provide `eventId`. The adapter checkpoints a separate ID for each callback. Replay of that callback reuses its ID, even if another execution started from the same initial event. The adapter also logs each callback ID, but pass `onCallback` to store it where your backend can find it.
+Send `event` and an optional `payload`. Do not send an `eventId`. The adapter checkpoints a separate ID for each callback, reuses it on replay, and carries `workflow` into it. The adapter also logs each callback ID.
 
 ### Timeout configuration
 
-The default callback timeout is **24 hours**. Configure per-state timeouts via `IdleStateEntry`:
+A callback waits 24 hours by default. Set a longer or shorter wait per idle state, or for the whole workflow:
 
 ```typescript
 @Workflow({
   states: {
     idles: [
-      OrderStatus.Pending,                                          // uses default 24h
-      { state: OrderStatus.AwaitingApproval, timeout: { hours: 48 } },  // custom 48h
+      OrderStatus.Pending,                                              // default timeout
+      { state: OrderStatus.AwaitingApproval, timeout: { hours: 48 } },  // 48 hours
     ],
     // ...
   },
-  defaultCallbackTimeout: { hours: 12 },  // override default for all idle states
+  defaultCallbackTimeout: { hours: 12 },  // default for all idle states
 })
 ```
 
-A callback that times out fails the execution, unless the idle state declares `onTimeout`. In that case the adapter delivers the result's `timeoutEvent` and the workflow continues through the transition that accepts it. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
+A `no_transition` wait uses `defaultCallbackTimeout`. A timed-out callback fails the execution, unless the idle state declares `onTimeout`. Then the adapter delivers the `timeoutEvent`. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
 
-```typescript
-idles: [{ state: OrderStatus.AwaitingApproval, timeout: { hours: 48 }, onTimeout: 'order.expire' }],
-```
-
-The adapter recognises a timed-out callback by the SDK's `CallbackTimeoutError`. SDK 1.x has no such class, so the adapter matches its `CallbackError` message `Callback timed out`. A different message from a later 1.x release stops the match.
+The adapter detects a timed-out callback by the SDK's `CallbackTimeoutError`. On SDK 1.x it matches a `CallbackError` with the message `Callback timed out`.
 
 ### Idle deadline
 
-The adapter fixes an idle state's deadline when the entity enters the state. The idle result's step checkpoint carries `idleAtMs`, the clock reading the deadline counts from, so a replay computes the same deadline. A callback that a guard rejects leaves the entity idle in the same state. The next wait then lasts only for the time left, so a rejected callback cannot push the deadline out.
+The deadline starts when the entity enters the idle state. A callback that a guard rejects leaves the entity idle, and the next wait lasts only for the time left. A rejected callback cannot extend the deadline.
 
-If no time is left, the adapter delivers the `timeoutEvent` at once. Without one, it waits one more second and the callback times out. A delivered timeout event ends the visit. If its own guard rejects it, the next wait gets a full new timeout.
+- No time left and `onTimeout` set: the adapter delivers the `timeoutEvent` at once.
+- No time left and no `onTimeout`: the adapter waits one more second, and the callback times out.
+- A delivered `timeoutEvent` ends the visit. If its own guard rejects it, the next wait gets a full timeout.
+- A [rollover](#roll-over-a-long-lived-entity) restarts the deadline in the new execution.
 
-The adapter cannot tell an event that a guard rejected from one that committed a transition back into the same idle state, so both keep the deadline. A [rollover](#roll-over-a-long-lived-entity) starts the new execution's deadline from scratch, and so does an idle checkpoint written before `idleAtMs` existed.
+The adapter cannot tell a rejected event from a commit back into the same idle state, so both keep the deadline.
 
 ## Roll over a long-lived entity
 
-A durable execution keeps its whole history, so an entity that cycles through many waits grows it without bound. Pass `rollover` to end an execution and start a fresh one:
+A durable execution keeps its whole history, so an entity that waits often grows it without bound. Pass `rollover` to end an execution and start a new one:
 
 ```typescript
 export const handler = createDurableLambdaHandler(app, withDurableExecution, {
@@ -128,27 +142,36 @@ export const handler = createDurableLambdaHandler(app, withDurableExecution, {
 });
 ```
 
-After `maxIterations` loop iterations, at the next external event, the adapter calls `start(next)` and returns `{ urn, status: 'rolled_over', state }`. `next` is a `DurableWorkflowEvent` for the event that was about to run. `start` must invoke the function again. Derive the new execution's name from `next.urn` and `next.eventId`, so a repeated start is deduplicated. The adapter never rolls over in the middle of an automatic continuation chain or after a final state.
+After `maxIterations` loop iterations, at the next external event, the adapter calls `start(next)` and returns `{ urn, status: 'rolled_over', state }`.
+
+- `next` is a `DurableWorkflowEvent` for the event that was about to run.
+- `start` must invoke the function again.
+- Derive the new execution's name from `next.urn` and `next.eventId`, so a repeated start is deduplicated.
+- The adapter never rolls over in the middle of an automatic chain or after a final state.
 
 ## Retry integration
 
-`@WithRetry` sets the attempt budget and backoff for a handler within one durable execution. Without it, the adapter runs one attempt. A new execution has a new budget, but a committed receipt still prevents the handler from running again for the same `eventId`.
+`@WithRetry` sets the attempt budget and backoff for a handler within one durable execution. Without it, the adapter runs one attempt. A new execution has a new budget, but a committed receipt still stops the handler from running again for the same `eventId`.
 
-The adapter calls `transitAttempt(event)` and starts another attempt only on `{ status: 'retry', delayMs }`. It waits `delayMs` with `ctx.wait()`, rounded up to whole seconds, then reuses the `eventId` and increments `attempt`. The orchestrator does not advance the state or write a completion receipt for an attempt that requests a retry.
+The adapter starts another attempt only on `{ status: 'retry', delayMs }`. It waits `delayMs` with `ctx.wait()`, rounded up to whole seconds, then reuses the `eventId` and increments `attempt`. A retry attempt writes no receipt and does not change state.
 
-On the last attempt, a handler error commits the failed state and an exhaustion receipt, then throws `RetryExhaustedException` with the handler error as its `cause`. A handler's `UnretriableException` commits the failed state and returns `final` without retrying. Validation, guard, storage, and post-commit errors propagate without a retry.
+| Failure | Result |
+|---------|--------|
+| `UnretriableException` | Commits the failed state and returns `final`. No retry. |
+| Handler error on the last attempt | Commits the failed state and an exhaustion receipt, then throws `RetryExhaustedException` with the handler error as `cause`. |
+| `EntityBusyException` | The SDK retries the step up to 7 times, waiting 1, 2, 4, 8, 16, and 32 seconds. That is 63 seconds. Then it fails with the busy error. |
+| Validation, guard, storage, or post-commit error | Propagates without a retry. |
 
-A transition step retries one error with the SDK's step retry: `EntityBusyException`, thrown while another worker holds the entity's claim. It makes up to 7 attempts and waits 1, 2, 4, 8, 16 and 32 seconds between them, 63 seconds in all, then fails with the busy error. That outlasts a lease of about a minute, so a replay after a worker stopped mid-handler waits for the lease instead of failing the execution. The step does not retry any other error. The orchestrator throws a handler's last failure on purpose and a storage error looks the same, so storage errors are not step-retried: the entity service's client must retry its own transient errors.
+The busy-claim retry outlasts a lease of about a minute. A replay after a worker stopped mid-handler waits for the lease instead of failing. Storage errors are not step-retried, so the entity service's client must retry its own transient errors.
 
-A worker can stop before commit. When the storage lease expires, a later attempt can run the handler again. Use [`@EventId()` for external side effects](/docs/recipes/retry-and-error-handling#make-side-effects-idempotent). A handler that can outlive the lease renews it with `heartbeat()`: see [long-running handlers](/docs/concepts/events-and-handlers#long-running-handlers). See [failure classification](/docs/recipes/retry-and-error-handling#classify-failures) for the full behavior.
+A worker can stop before it commits, and a later attempt then runs the handler again. Make external side effects [idempotent](/docs/recipes/retry-and-error-handling#make-side-effects-idempotent). A handler that can outlive the lease calls `heartbeat()`. See [long-running handlers](/docs/concepts/events-and-handlers#long-running-handlers).
 
 ## Test with the AWS local runner
 
-Use the [Durable Lambda order tests](https://github.com/tung-dnt/nestflow-js/blob/main/test/e2e/durable/durable-order.spec.ts) as a starting point. They use the AWS local runner and wait for callback registration before sending the result. To supply your own test context, use the exported [`DurableContextLike` contract](https://github.com/tung-dnt/nestflow-js/blob/main/packages/adapter/durable-lambda.adapter.ts).
+Start from the [Durable Lambda order tests](https://github.com/tung-dnt/nestflow-js/blob/main/test/e2e/durable/durable-order.spec.ts). They use the AWS local runner and wait for callback registration before they send the result. To supply your own test context, implement the exported [`DurableContextLike`](https://github.com/tung-dnt/nestflow-js/blob/main/packages/adapter/durable-lambda.adapter.ts) interface.
 
 ## Related
 
-- [Adapters API](/docs/api-reference/adapters)
-- [Human in the loop recipe](/docs/recipes/human-in-the-loop)
-- [Custom adapter recipe](/docs/recipes/custom-adapter)
-- [Lambda order example](/docs/examples/lambda-order-state-machine)
+- [Adapters API](/docs/api-reference/adapters): `DurableWorkflowEvent` and shared adapter rules
+- [Human in the loop recipe](/docs/recipes/human-in-the-loop): approval walkthrough
+- [Lambda order example](/docs/examples/lambda-order-state-machine): deployable example

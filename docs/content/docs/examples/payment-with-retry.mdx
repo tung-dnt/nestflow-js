@@ -1,6 +1,6 @@
 ---
 title: Payment Processing with Retry
-description: A multi-step payment workflow demonstrating @WithRetry, UnretriableException, and retry strategies in action.
+description: A payment workflow that uses @WithRetry, UnretriableException, and two retry strategies.
 ---
 
 ## Payment transitions
@@ -19,13 +19,11 @@ stateDiagram-v2
     REFUNDED --> [*]
 ```
 
-`INITIATED`, `AUTHORIZING`, and `CAPTURING` are idle states. The adapter waits for input before each next step. `COMPLETED`, `FAILED`, and `REFUNDED` end the current run. A later `payment.refunded` event can start another run for a completed payment.
-
-See the [payment workflow fixture](https://github.com/tung-dnt/nestflow-js/blob/main/test/e2e/workflows/payment-processing/payment.workflow.ts) for the state and event definitions.
+`INITIATED`, `AUTHORIZING`, and `CAPTURING` are idle states. The [payment workflow fixture](https://github.com/tung-dnt/nestflow-js/blob/main/test/e2e/workflows/payment-processing/payment.workflow.ts) defines the states and events.
 
 ## Configure the payment handlers
 
-Use `@WithRetry` for authorization and capture. Throw `UnretriableException` when the provider declines a payment. The example below assumes an injected payment gateway that accepts an idempotency key and returns a decline or an authorization code.
+Authorization and capture use `@WithRetry`. Authorization throws `UnretriableException` on a decline. The sample assumes an injected `paymentGateway`.
 
 ```typescript
 import { Entity, EventId, OnEvent, RetryStrategy, WithRetry } from 'nestflow-js/core';
@@ -63,31 +61,11 @@ async handleCaptured(@Entity() payment: Payment, @EventId() eventId: string) {
 }
 ```
 
-Register a claim-aware entity service for your payment workflow. See the [complete DynamoDB order example](/docs/examples/lambda-order-state-machine#inspect-dynamodb-storage) for the storage contract. Persist only safe, serializable entity snapshots and handler outputs.
-
-## Start a transition directly
-
-Use `transit()` to process a single event. Use the producer's stable ID for `eventId`, and keep it unchanged on redelivery:
-
-```typescript
-import type { OrchestratorService } from 'nestflow-js/core';
-import { firstValueFrom } from 'rxjs';
-
-function initiatePayment(orchestrator: OrchestratorService, paymentId: string, eventId: string) {
-	return firstValueFrom(orchestrator.transit({
-		urn: paymentId,
-		event: 'payment.initiated',
-		eventId,
-		attempt: 0,
-	}));
-}
-```
-
-A direct call performs one attempt. To use the retry budget above, submit the event through [Durable Lambda](/docs/plugins/durable-lambda), a [broker adapter](/docs/api-reference/adapters#node-and-message-workers), or a [retry-aware custom adapter](/docs/recipes/custom-adapter#retry-only-classified-handler-failures).
+Register a claim-aware [entity service](/docs/concepts/entity-service) for the workflow. [Inspect DynamoDB storage](/docs/examples/lambda-order-state-machine#inspect-dynamodb-storage) shows one.
 
 ## Run authorization with retries
 
-For a payment already in `AUTHORIZING`, invoke Durable Lambda with:
+Retries need an adapter that calls `transitAttempt()`, such as [Durable Lambda](/docs/plugins/durable-lambda). For a payment in `AUTHORIZING`, invoke it with:
 
 ```json
 {
@@ -97,13 +75,16 @@ For a payment already in `AUTHORIZING`, invoke Durable Lambda with:
 }
 ```
 
-If the gateway throws, the adapter can retry up to the configured three total attempts. The state stays `AUTHORIZING` until an attempt commits. On exhaustion, the orchestrator commits `FAILED` and propagates the error. On a decline, it commits `FAILED` immediately and the adapter returns a completed workflow result with that state.
+| Gateway result | Outcome |
+|----------------|---------|
+| Throws an `Error` | The adapter retries up to 3 attempts in total. The state stays `AUTHORIZING` until an attempt commits. |
+| Throws on the third attempt | The orchestrator commits `FAILED` and throws `RetryExhaustedException`. |
+| Declines | The orchestrator commits `FAILED` and the adapter returns a completed result with that state. |
+| Succeeds | The workflow waits in `CAPTURING`. |
 
-If authorization succeeds, the workflow waits in `CAPTURING`. Submit `{ event: 'payment.captured' }` to the callback. The adapter derives the event ID and uses the capture handler's retry configuration.
+To capture, send `{ event: 'payment.captured' }` to the callback.
 
 ## Related
 
-- [Retry and Error Handling guide](/docs/recipes/retry-and-error-handling)
-- [@WithRetry decorator](/docs/api-reference/decorators#withretry)
-- [BackoffRetryConfig](/docs/api-reference/interfaces#backoffretryconfig)
-- [Durable Lambda retries](/docs/plugins/durable-lambda#retry-integration)
+- [Retry and error handling](/docs/recipes/retry-and-error-handling): retry rules and failure classes
+- [BackoffRetryConfig](/docs/api-reference/interfaces#backoffretryconfig): fields and delay formulas

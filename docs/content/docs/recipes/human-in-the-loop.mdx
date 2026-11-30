@@ -1,17 +1,13 @@
 ---
 title: Human in the Loop
-description: Pause a workflow for human approval and resume it via an external callback.
+description: Pause a workflow for human approval and resume it with a Durable Lambda callback.
 ---
 
-
-## Pause for approval
-
-1. Define an idle state and transitions that check the approval decision.
-2. Start a durable execution with a stable `eventId` and no approval decision.
-3. When the adapter registers a callback, associate its ID with the pending review on your backend.
-4. After an authorized user submits a decision, call `SendDurableExecutionCallbackSuccess` to resume the workflow.
+Goal: hold an order in an idle state until a person approves or rejects it with the [Durable Lambda adapter](/docs/plugins/durable-lambda).
 
 ## Define the workflow
+
+Each guard checks the decision. With no decision, no guard matches and the order stays idle.
 
 ```typescript
 import { OnEvent, Workflow } from 'nestflow-js/core';
@@ -65,46 +61,31 @@ export class OrderWorkflow {
 }
 ```
 
-## Start the durable execution
+## Store the callback ID
 
-Create the order in `PENDING_APPROVAL` before invoking the Lambda. Use the order ID as `urn` and the producer's stable ID for this event as `eventId`:
-
-```typescript
-const startEvent = {
-	urn: 'order-1',
-	eventId: 'order-created-001',
-	initialEvent: 'order.created',
-};
-```
-
-Reuse `eventId` if you redeliver this event for the same order. With no approval decision, neither guard matches. The orchestrator returns `idle`, and the adapter registers a callback with `ctx.waitForCallback()`.
-
-## Resume with a callback
-
-When your backend accepts a decision, use the callback ID it stored for that review:
+Pass `onCallback` to the handler.
 
 ```typescript
-import { LambdaClient, SendDurableExecutionCallbackSuccessCommand } from '@aws-sdk/client-lambda';
+import { withDurableExecution } from '@aws/durable-execution-sdk-js';
+import { createDurableLambdaHandler } from 'nestflow-js/adapter';
 
-const lambda = new LambdaClient({});
-
-await lambda.send(new SendDurableExecutionCallbackSuccessCommand({
-	CallbackId: callbackId,
-	Result: JSON.stringify({
-		event: 'order.created',
-		payload: { approved: true },
-	}),
-}));
+export const handler = createDurableLambdaHandler(app, withDurableExecution, {
+  onCallback: async ({ urn, callbackId }) => {
+    await reviewStore.save(urn, callbackId);
+  },
+});
 ```
 
-Send `approved: false` to reject the order. Send only the `event` name and optional `payload`. The adapter derives a stable `eventId` for the callback event. Approval moves the order to `APPROVED` and the `order.ship` transition takes it to `SHIPPED`. Rejection takes it directly to `REJECTED`.
+## Start the execution
 
-A decision that matches neither guard, for example one without `approved`, leaves the review pending. The adapter waits again for the time left until the original deadline, so rejected decisions never extend the review period. See the [idle deadline](/docs/plugins/durable-lambda#idle-deadline).
+Create the order in `PENDING_APPROVAL` before you invoke the Lambda. Send `urn` (the order ID), a stable `eventId`, and `initialEvent: 'order.created'` with no payload. See [initial event](/docs/plugins/durable-lambda#initial-event).
 
-Set a per-state timeout or a workflow default if the review should expire in less than 24 hours. See [callback timeout configuration](/docs/plugins/durable-lambda#timeout-configuration).
+## Send the decision
 
-To move the order to a state such as `EXPIRED` when nobody decides in time, declare `onTimeout` on the idle state and add a transition for that event. The adapter then delivers the timeout event instead of failing the execution. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
+After an authorized user decides, send `{ event: 'order.created', payload: { approved: true } }` to the stored callback ID. Send `approved: false` to reject. See [resuming via callback](/docs/plugins/durable-lambda#resuming-via-callback).
 
-## Test the callback flow
+## Handle a missing decision
 
-Wait for callback registration in your test before submitting the result. See the [Durable Lambda order tests](https://github.com/tung-dnt/nestflow-js/blob/main/test/e2e/durable/durable-order.spec.ts) for a test with the AWS local runner.
+- A decision that matches no guard leaves the order pending. See [idle deadline](/docs/plugins/durable-lambda#idle-deadline).
+- To change the 24-hour wait, see [timeout configuration](/docs/plugins/durable-lambda#timeout-configuration).
+- To move the order to a state such as `EXPIRED` on timeout, declare `onTimeout` on the idle state and add a transition for that event. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).

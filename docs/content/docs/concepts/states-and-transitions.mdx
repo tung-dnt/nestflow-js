@@ -1,26 +1,16 @@
 ---
 title: States and Transitions
-description: States represent where an entity is; transitions define the legal moves between them. Learn about state categories, conditional transitions, and auto-continuation.
+description: Declare state categories, transitions, guards, idle timeouts, and how the orchestrator continues automatically.
 ---
 
+## State categories
 
-## State Categories
-
-Every workflow defines three kinds of states:
-
-```typescript
-states: {
-  finals: [OrderStatus.Completed, OrderStatus.Cancelled],
-  idles: [OrderStatus.Pending],
-  failed: OrderStatus.Failed,
-}
-```
-
-| Category | Meaning | What happens |
-|----------|---------|-------------|
-| **finals** | Terminal states — workflow is done | Orchestrator returns `{ status: 'final' }` |
-| **idles** | Pause states — waiting for external input | Orchestrator returns `{ status: 'idle' }`, adapter waits for callback. An idle state can declare a timeout event. |
-| **failed** | Failure state | The orchestrator commits this state when a handler throws `UnretriableException` or its last attempt fails. |
+| Category | After a transition lands here |
+|----------|-------------------------------|
+| `finals` | `transit()` returns `final`. |
+| `idles` | `transit()` returns `idle`. The adapter waits for an event. |
+| `failed` | Committed after `UnretriableException` (result `final`) or a failed last attempt (`RetryExhaustedException`). See [classify failures](/docs/recipes/retry-and-error-handling#classify-failures). |
+| Any other state | The orchestrator [continues automatically](#auto-continuation) or returns `no_transition`. |
 
 ```mermaid
 stateDiagram-v2
@@ -40,64 +30,36 @@ stateDiagram-v2
     note right of FAILED: failed state
 ```
 
-## Defining Transitions
+## How transitions are resolved
 
-Transitions declare how entities move between states in response to events:
+For each `transit()` call, the orchestrator matches [`WorkflowTransition`](/docs/api-reference/interfaces#workflowtransition)s like this:
 
-```typescript
-{
-  event: 'order.submit',
-  from: [OrderStatus.Pending],
-  to: OrderStatus.Processing,
-}
-```
+1. Finds the workflow for the event name and `workflow`.
+2. Claims the entity for the event ID. A stored receipt skips to step 7.
+3. Picks the class for `version(entity)`.
+4. Validates the payload against `@Payload(schema)`.
+5. Scans `transitions` in order. The first one whose `from` has the entity's state, `event` has the event, and guards all pass wins.
+6. Runs the handler and commits the new state and the receipt together.
+7. Builds the [transit result](/docs/api-reference/adapters#transitresult) from the receipt.
 
-- `event` — the trigger event name, or an array of event names
-- `from` — a source state, or an array of valid source states
-- `to` — the target state
-- `conditions` — optional guard functions (see below)
+When nothing matches:
 
-## How Transitions Are Resolved
+- In an idle state, a transition that matched the event and state but failed a guard returns `idle`.
+- Otherwise the orchestrator runs [`@OnDefault`](/docs/concepts/events-and-handlers#ondefault) and throws `NoMatchingTransitionException` (HTTP 400).
 
-When a caller subscribes to the Observable returned by `orchestrator.transit()`:
+Matches with different `to` states throw `BadRequestException`. Keep guards on one event and state mutually exclusive.
 
-1. Look up the workflow by event name.
-2. Claim the transition for the entity and event ID. If the service returns a receipt, skip the handler and use the receipt to resolve the result.
-3. Find the transition for the current state and event. Evaluate its guards.
-4. Validate the handler payload if a schema and validator are configured. Run the handler.
-5. Commit the entity state and receipt together.
-6. Resolve the [transit result](/docs/api-reference/adapters#transitresult) from the receipt.
+## Guards
 
-If multiple transitions match the same event and state but have different `to` states, the router throws `BadRequestException` — ambiguous state machines are not allowed.
-
-## Conditional Transitions
-
-All conditions must return `true` for a transition to match. Keep guards pure. The orchestrator can evaluate them again when it resolves a continuation from a stored receipt, so they must not mutate data or depend on time or external state.
+A guard returns `true` to allow the transition. A failing global guard in the workflow's `conditions` blocks every transition. Guards receive the validated payload, or the previous handler's output during auto-continuation. To branch, give one event and state several transitions with exclusive guards.
 
 ```typescript
-{
-  event: 'order.approve',
-  from: [OrderStatus.PendingApproval],
-  to: OrderStatus.Approved,
-  conditions: [
-    (entity: Order, payload?: { approved: boolean }) => payload?.approved === true,
-  ],
-}
-```
-
-### Branching with Conditions
-
-Use the same event with different conditions to create branching logic:
-
-```typescript
-// Approve path
 {
   event: 'order.review',
   from: [OrderStatus.PendingApproval],
   to: OrderStatus.Approved,
   conditions: [(_, payload?: { approved: boolean }) => payload?.approved === true],
 },
-// Reject path
 {
   event: 'order.review',
   from: [OrderStatus.PendingApproval],
@@ -106,22 +68,21 @@ Use the same event with different conditions to create branching logic:
 },
 ```
 
-### Global Conditions
+### Keep guards pure
 
-Workflow-level conditions apply to every transition in the workflow:
+The orchestrator can re-evaluate a guard when it resolves a result from a receipt. Keep guards synchronous and free of side effects.
 
 ```typescript
-@Workflow({
-  // ...
-  conditions: [
-    (entity: Order) => entity.isActive,  // must be active for any transition
-  ],
-})
+// Don't: the answer changes between evaluations
+conditions: [(order: Order) => order.expiresAt > Date.now()]
+
+// Do: decide in the handler and store the result on the entity
+conditions: [(order: Order) => order.isExpired === false]
 ```
 
 ## Idle timeouts
 
-An idle state can turn an expired wait into a transition. Set `onTimeout` to the event the workflow receives when the wait ends without another event:
+Set `onTimeout` on an idle state to turn an expired wait into a transition. A bare idle state has no timeout event. See [startup checks](/docs/concepts/workflow-definition#startup-checks) for invalid setups.
 
 ```typescript
 states: {
@@ -133,34 +94,22 @@ transitions: [
 ],
 ```
 
-Define a handler for `order.expire` like any other. The application fails at startup if no transition accepts the event from that state, or if neither the state nor `defaultCallbackTimeout` sets a timeout.
-
-The idle result then carries `timeout` and a `timeoutEvent`. The event has a derived `eventId`, so a replay produces the same event, and `timeoutOf` names the idle state it expires. Each adapter delivers it differently:
-
-| Adapter                                           | Delivery                                                                                              |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Durable Lambda                                    | Delivers `timeoutEvent` when the callback times out.                                                  |
-| RabbitMQ, Azure Service Bus, Google Cloud Pub/Sub | Schedule it with `publishDelayed` after the timeout. They drop it once the entity has left the state. |
-| `runInProcess`                                    | Returns the `idle` result. Your code schedules the event.                                             |
-
-These limits apply:
-
-- An entity that left the idle state ignores the event. An entity that re-entered the same state before the old deadline can have the new visit expire early. Give each visit its own state when that matters.
-- The Durable Lambda adapter detects a timeout from the SDK's error. With SDK 1.x it matches the message `Callback timed out`.
+- The `idle` result carries `timeout` and `timeoutEvent`. Its `eventId` is derived, so a replay produces the same event. Its `timeoutOf` names the state it expires.
+- An entity that left the idle state rejects the event with `StaleTimeoutException`. Broker adapters drop it.
+- An entity that re-entered the state can expire early. Give each visit its own state when that matters.
 - A `no_transition` wait has a `timeout` but no timeout event.
 
-## Auto-Continuation
+Adapters deliver it. See [broker factories](/docs/api-reference/adapters#broker-factories) and [Durable Lambda](/docs/plugins/durable-lambda). With `runInProcess`, you schedule it.
 
-When a transition lands in a state that is neither idle nor final, the orchestrator looks for an unambiguous next transition. If it finds one, it returns `continued` with a `nextEvent` whose ID is derived from the preceding event. The adapter passes `nextEvent` back unchanged. On `no_transition`, the adapter waits for an explicit event.
+## Auto-continuation
 
-This enables multi-step workflows to chain automatically:
+After a commit, a state that is neither final nor idle continues when exactly one `to` state is reachable. The orchestrator scans every transition that leaves the state, ignoring the event name, with the handler output as the guard payload.
 
-```
-PENDING (idle) → transit → PROCESSING → auto-continue → SHIPPED (final)
-```
+- One reachable `to` state returns `continued` with a `nextEvent`.
+- Zero or several return `no_transition` with `timeout` set to `defaultCallbackTimeout`. The adapter waits for an event.
+
+`nextEvent` has the matching transition's first event name, the handler output as `payload`, `attempt: 0`, the workflow name, and a derived `eventId`. The adapter passes it back unchanged. To wait in a state with one outgoing transition, list it in `idles`.
 
 ## Related
 
-- [Workflow Definition](/docs/concepts/workflow-definition) — the `@Workflow` decorator and full definition shape
-- [Events and Handlers](/docs/concepts/events-and-handlers) — `@OnEvent`, `@OnDefault`, parameter injection
-- [TransitResult](/docs/api-reference/adapters#transitresult) — what `transit()` returns
+- [Workflow Definition](/docs/concepts/workflow-definition): the `@Workflow` decorator and its fields

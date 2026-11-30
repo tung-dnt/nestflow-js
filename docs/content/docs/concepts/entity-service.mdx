@@ -1,57 +1,126 @@
 ---
 title: Entity Service
-description: How entity services claim transitions and persist their results.
+description: Implement claimTransition, commit, and receipts so each event commits once per entity.
 ---
 
+## What the engine calls
 
-## The storage contract
+The engine calls only these members of [`WorkflowEntity`](/docs/api-reference/interfaces#workflowentity). Creating and loading entities is your own code.
 
-The orchestrator uses [`WorkflowEntity.claimTransition(urn, receiptKey)`](/docs/api-reference/interfaces#workflowentity) instead of separate load and update calls. The engine calls only `claimTransition`, `status`, `version` and the optional `cancellation` store; creating and loading entities is the app's own code. Check for a receipt and acquire the claim atomically with respect to concurrent deliveries. A claim is exclusive per entity. A receipt deduplicates an event by entity and `receiptKey`, an opaque string the orchestrator derives from the event name and event ID.
+| Member | Purpose |
+|--------|---------|
+| `claimTransition(urn, receiptKey)` | Return the stored receipt for this event, or claim the entity. |
+| `status(entity)` | Return the entity's current state. |
+| `version?(entity)` | Return the definition version the entity was created on. Default `1`. See [versioned definitions](/docs/concepts/workflow-definition#versioned-definitions). |
+| `cancellation?` | Store and read cancellation requests. |
 
-Persistence methods return cold Observables. Each subscription performs one operation, emits its single result, and completes. `release()` emits `undefined` on success. With a Promise-based driver, use `defer(() => driverCall())` so no I/O starts before subscription.
+`receiptKey` is an opaque string derived from the event name and event ID. Key receipts by entity and `receiptKey`.
 
-- If there is a receipt for the event, return it with `kind: 'completed'`. The orchestrator uses the saved snapshot and does not run the handler again.
-- If the entity does not exist, return `kind: 'missing'`.
-- If another owner holds a live claim, return `kind: 'busy'`. The orchestrator raises `EntityBusyException` (HTTP 409). A broker adapter defers the event and delivers it again later.
-- Otherwise, acquire a lease and return `kind: 'acquired'` with the entity snapshot, `commit()`, and `release()`. Add `renew()` if handlers can run longer than the lease.
+## Return the right claim
 
-`commit(state, completion, history?)` must verify the owner's token, persist the updated entity and receipt, and clear the claim in one atomic operation. After takeover, the earlier owner cannot commit. `release()` must only clear the caller's own claim. Store `history` in the receipt when it is passed.
+Check for a receipt and acquire the claim in one atomic step. A claim is exclusive per entity.
 
-`renew()` extends the lease and fails when another worker took over. A handler reaches it through `heartbeat()` from [`@Execution()`](/docs/concepts/events-and-handlers#long-running-handlers). A claim without `renew()` still works, but `heartbeat()` throws `LeaseRenewalUnsupportedException`.
+| `kind` | Return it when | The orchestrator then |
+|--------|----------------|-----------------------|
+| `completed` | A receipt exists for this entity and `receiptKey`. Return it as `receipt`. | Replays the result. The handler does not run. |
+| `missing` | The entity does not exist. | Throws `EntityNotFoundException`. |
+| `cancelled` | A cancellation request exists. Only when `cancellation` is set. | Throws `WorkflowCancelledException` (HTTP 409). |
+| `busy` | Another owner holds a live claim and no receipt exists. | Throws `EntityBusyException` (HTTP 409). A broker adapter defers the event. |
+| `acquired` | You took the claim. Return `entity`, `commit()`, `release()`, and optionally `renew()`. | Runs the handler. |
 
-The receipt must hold the entity snapshot as it was at commit, not a pointer to the latest entity state. Persist only serializable entity snapshots and handler output that are safe to store. To keep plaintext out of the store, register a [payload codec](/docs/api-reference/workflow-module#payload-codec).
+When `cancellation` is set, new claims must atomically reject cancelled entities.
 
-Retain receipts for as long as events can be redelivered or replayed. A redelivery older than the retention window repeats the transition check instead of replaying its receipt. Expire old receipts with a store feature such as a DynamoDB TTL attribute. `InMemoryWorkflowEntity` has `pruneReceipts(committedBeforeMs)`, which deletes receipts committed before that time and returns how many it removed.
+## What commit must do
 
-If entities can outlive a workflow change, stamp each entity with its definition version when you create it and return it from the optional `version(entity)`. The default is `1`. See [versioned definitions](/docs/concepts/workflow-definition#versioned-definitions).
+`commit(state, completion, history?)` runs once per claim. In one atomic operation, it must:
 
-Coordinate any other writers of workflow state with the same claim. A separate load followed by an unconditional update cannot protect against concurrent writes.
+1. Verify the claim owner's token. Fail when another worker took over.
+2. Write the entity with the new `state`.
+3. Write the receipt: the entity snapshot as committed, `completion`, and `history` when passed.
+4. Clear the claim.
+5. Emit the receipt and complete.
 
-## Recovery after a crash
+After takeover, the earlier owner cannot commit. `release()` clears only the caller's own claim and emits `undefined`.
 
-If the process crashes before commit, a later delivery can acquire the expired lease and run the handler again. An atomic commit does not guarantee exactly-once side effects. Use [`@EventId()`](/docs/api-reference/decorators#eventid) and the entity ID as a downstream idempotency key.
+A claim without `renew()` works, but `heartbeat()` then fails with `LeaseRenewalUnsupportedException`. Add `renew()` when handlers can outlive the lease. It extends the lease and fails when another worker took over. See [long-running handlers](/docs/concepts/events-and-handlers#long-running-handlers).
 
-If the process crashes after commit, the next delivery of the same event gets the receipt and continues from it without running the handler. Adapters must acknowledge the inbound event only after they hand off the result, such as publishing the next event. There is no separate recovery worker.
+## Return cold Observables
 
-See the [DynamoDB entity service](https://github.com/tung-dnt/nestflow-js/blob/main/examples/lambda-order-state-machine/src/order/order-entity.service.ts) for a storage-backed implementation.
+Every method returns an Observable that does one operation per subscription, emits once, and completes. With a Promise driver, wrap the call in `defer`.
 
-## Registration
+```typescript
+// Don't: the driver starts I/O when you call the method
+claimTransition(urn: string | number, receiptKey: string) {
+	return from(this.driver.claim(urn, receiptKey));
+}
 
-Entity services are registered via DI tokens in `WorkflowModule.register()`:
+// Do: nothing starts before subscription
+claimTransition(urn: string | number, receiptKey: string) {
+	return defer(() => this.driver.claim(urn, receiptKey));
+}
+```
+
+## Avoid these traps
+
+### Claim in one conditional write
+
+A load followed by an unconditional update lets two workers claim the same entity. Coordinate every other writer of workflow state with the same claim.
+
+```typescript
+// Don't: two workers can both pass the check
+const order = await this.load(urn);
+if (order.leaseOwner) return { kind: 'busy' };
+await this.save({ ...order, leaseOwner: owner });
+```
+
+```sql
+-- Do: the write decides the owner. Zero rows updated means busy.
+UPDATE orders SET lease_owner = $1, lease_expires_at = $2
+WHERE id = $3 AND (lease_owner IS NULL OR lease_expires_at <= now())
+```
+
+### Store a snapshot in the receipt
+
+A replay returns the receipt's entity as the result, so the receipt must hold the entity as it was at commit.
+
+```typescript
+// Don't: later transitions change the entity this reads
+return { kind: 'completed', receipt: { entity: await this.load(urn), completion } };
+
+// Do: persist the snapshot with the receipt, and return it
+return { kind: 'completed', receipt: { entity: stored.entity, completion: stored.completion, history: stored.history } };
+```
+
+Snapshots and handler output must be serializable and safe to store. A [payload codec](/docs/api-reference/workflow-module#payload-codec) keeps plaintext out of the store.
+
+## Retain receipts
+
+Keep a receipt for as long as its event can be redelivered or replayed. A redelivery older than the retention window repeats the transition check instead of replaying the receipt.
+
+- Expire old receipts with a store feature, such as a DynamoDB TTL attribute.
+- `InMemoryWorkflowEntity.pruneReceipts(committedBeforeMs)` deletes receipts committed before that time and returns how many it removed.
+
+## Recover after a crash
+
+| Crash | Next delivery |
+|-------|---------------|
+| Before commit | Acquires the expired lease and runs the handler again. Use [`@EventId()`](/docs/api-reference/decorators#eventid) and the entity ID as the idempotency key for external writes. |
+| After commit | Gets the receipt and continues from it. The handler does not run. |
+
+An atomic commit does not give exactly-once side effects. Adapters acknowledge the inbound event only after they hand off the result. No separate recovery worker exists.
+
+## Register the entity service
+
+Register it under the token that `entityService` names. See [register the module](/docs/concepts/workflow-definition#register-the-module).
 
 ```typescript
 WorkflowModule.register({
-  entities: [
-    { provide: 'entity.order', useClass: OrderEntityService },
-  ],
+  entities: [{ provide: 'entity.order', useClass: OrderEntityService }],
   workflows: [OrderWorkflow],
 })
 ```
 
-The token string (`'entity.order'`) must match the `entityService` field in your `@Workflow` definition.
-
 ## Related
 
-- [Workflow Definition](/docs/concepts/workflow-definition) — how `entityService` links to your entity
-- [WorkflowEntity API](/docs/api-reference/interfaces#workflowentity) — full interface reference
-- [WorkflowModule](/docs/api-reference/workflow-module) — module registration
+- [Quick start](/docs/quick-start): extend `InMemoryWorkflowEntity` with `super('status')` and `create()`. It loses data on restart.
+- [DynamoDB entity service](https://github.com/tung-dnt/nestflow-js/blob/main/examples/lambda-order-state-machine/src/order/order-entity.service.ts): a storage-backed implementation

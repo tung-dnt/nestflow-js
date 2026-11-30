@@ -3,7 +3,7 @@ title: Choose a deployment architecture
 description: Decide where each transition runs, who stores workflow state, and what happens if a worker stops before the next event is delivered.
 ---
 
-Keep the `@Workflow` definition and event handlers independent of the host. Choose an adapter from `nestflow-js/adapter` based on what must survive a process restart.
+Keep the `@Workflow` class and its handlers independent of the host. Pick an adapter from `nestflow-js/adapter` by what must survive a process restart.
 
 | Deployment | Adapter | Who drives the next transition? |
 | --- | --- | --- |
@@ -15,35 +15,63 @@ Keep the `@Workflow` definition and event handlers independent of the host. Choo
 
 ## Single Node service
 
-Use the in-process runner for a local tool, a test service, or work you can afford to lose. Register `InMemoryWorkflowEntity` through your entity service. Call `runInProcess` with a stable event ID. It follows `continued` results and returns on `idle`, `no_transition`, or `final`. To resume after a pause, submit the external event for the same `urn` with a new event ID. Do not keep an HTTP request open while waiting for a person.
+Use `runInProcess` for a local tool, a test service, or work you can afford to lose.
 
-**An in-memory store is private to one process.** Restarting it discards entities, active claims, and receipts. A second replica cannot resume the first replica's workflow or recognize its duplicate deliveries. Sticky sessions do not protect against a crash. A database can preserve entities, but it cannot restart an interrupted in-process loop on its own.
+- **Run:** one process. Call `runInProcess(orchestrator, event)` with a stable `eventId`. See [`runInProcess`](/docs/api-reference/adapters#node-and-message-workers).
+- **Provide:** an entity service that extends `InMemoryWorkflowEntity`.
+- **Resume:** submit the next external event for the same `urn` with a new `eventId`. Do not keep an HTTP request open while a person decides.
+
+**An in-memory store is private to one process.** A restart discards entities, claims, and receipts. A second replica cannot resume the first replica's workflow or recognize its duplicate deliveries. A database keeps entities, but it cannot restart an interrupted in-process loop.
 
 ## Server or container with a message broker
 
-Choose a broker when several replicas must process work or new workers must finish work left by a stopped worker. In the [broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow), PostgreSQL owns the entity and RabbitMQ carries events. One message triggers one logical transition, not the whole workflow.
+Use a broker when several replicas share work, or when a new worker must finish what a stopped worker left. One message runs one transition, not the whole workflow.
 
-1. The worker obtains the entity's [transition claim](/docs/concepts/entity-service) before running the handler. On success, the store commits the new state and event receipt in the same transaction.
-2. The worker publishes the next message, then acknowledges the inbound message. A `continued` result publishes `result.nextEvent`. A handler retry and a deferred event publish a delayed copy through your `publishDelayed`. If the worker dies before acknowledging, redelivery uses the **original workflow event ID** to find the receipt, skips the handler, and publishes the same continuation event ID again.
+- **Run:** a worker per broker. In the [broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow), PostgreSQL owns the entity and RabbitMQ carries events.
+- **Provide:** a shared store with [transition claims and an atomic commit](/docs/concepts/entity-service), and a `publishDelayed` callback.
+- **Provide:** a delivery limit and a dead-letter target on every queue or subscription.
+- **Keep receipts** for the redelivery and replay window. See [retain receipts](/docs/concepts/entity-service#retain-receipts).
+- **Make external effects idempotent** with the entity ID and event ID. See [event IDs](/docs/concepts/events-and-handlers#event-ids).
+- **Bound each attempt** by the host's execution and message-lock limits.
 
-The receipt and the late acknowledgement replace an outbox: the inbound message stays on the broker until its continuation is published. Preserve receipts for at least the redelivery and replay window. Use the entity ID and event ID as an idempotency key for external effects. A payment call can succeed even if the worker dies before committing its receipt.
+The factory publishes the result, then acknowledges the message. See [broker factories](/docs/api-reference/adapters#broker-factories) for result handling and crash behavior. See [retries and delivery errors](/docs/api-reference/adapters#retries-and-delivery-errors) for dead letters.
 
-A busy entity, a missing entity, or an event that no transition accepts yet is deferred, not failed. The adapter republishes the event after 1 second, doubling to 60 seconds, up to 8 times. Then it dead-letters the message. A malformed message, an event no workflow handles, and an exhausted retry budget go to the dead-letter target at once. Give every queue or subscription a dead-letter destination.
+An idle state with `onTimeout` schedules its timeout event through `publishDelayed`. Without `onTimeout`, persist the deadline and deliver an explicit timeout event yourself.
 
-`idle` and `no_transition` require a new external event. An idle state that declares `onTimeout` also returns a `timeoutEvent`. The adapters schedule it with `publishDelayed` after the state's timeout, and drop it once the entity has left the state. Without `onTimeout`, the adapters schedule nothing. To change business state at a deadline, persist the deadline and deliver an explicit timeout event yourself. Keep handler attempts within the host's execution and message-lock limits. Backoff does not hold the lock, because a retry is a new delayed message.
+### Delays per host
 
-Each host brings its own delay mechanism. RabbitMQ's per-message TTL expires only at the head of a queue, so a long delay holds back shorter ones behind it. Pub/Sub has no per-message delay, and the example holds the push request open until the delay passes. Set its acknowledgement deadline above the longest delay, or use Cloud Tasks for longer ones.
+| Host | Delay mechanism | Limit |
+| --- | --- | --- |
+| RabbitMQ | Per-message TTL on a wait queue that dead-letters back | A TTL expires only at the head of a queue, so a long delay holds back shorter ones. Use the delayed-message plugin or one wait queue per delay. |
+| Azure Service Bus | `sender.scheduleMessages` | None in the example |
+| Pub/Sub | The example holds the push request open until the delay passes | Set the acknowledgement deadline above the longest delay, or use Cloud Tasks. |
 
 ## AWS serverless
 
-Choose [Durable Lambda](/docs/plugins/durable-lambda) when you need managed checkpoints, durable retry delays, or callback waits. Pass `withDurableExecution` into `createDurableLambdaHandler`. AWS owns execution history; the Lambda example reads transition history and cancels through the durable execution APIs. Your entity service still owns transition claims and receipts. See the [Lambda order example](/docs/examples/lambda-order-state-machine).
+Use [Durable Lambda](/docs/plugins/durable-lambda) for managed checkpoints, durable retry delays, and callback waits.
+
+```typescript
+export const handler = createDurableLambdaHandler(app, withDurableExecution);
+```
+
+- **Provide:** an entity service for claims and receipts, such as the [Lambda order example](/docs/examples/lambda-order-state-machine) with DynamoDB. AWS owns execution history.
+- **Provide:** storage retries. The adapter retries only a busy claim, so your storage client must retry its own transient errors.
 
 ## Azure serverless
 
-Use the [Service Bus trigger](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-service-bus-trigger) when a Function should handle one queue message and exit. The example shares the same workflow and PostgreSQL store with the container worker. Size the database connection pool for the maximum number of function instances. This adapter does not use Azure Durable Functions or provide its execution history.
+Use the [Service Bus trigger](https://learn.microsoft.com/en-us/azure/azure-functions/functions-bindings-service-bus-trigger) when a Function handles one queue message and exits.
+
+- **Provide:** a `deadLetter(message, error)` hook and the queue's maximum delivery count.
+- **Provide:** a database connection pool sized for the maximum number of function instances.
+- The example shares the workflow and the PostgreSQL store with the container worker.
+
+This adapter does not use Azure Durable Functions or provide its execution history.
 
 ## Google Cloud serverless
 
-Use an [authenticated Pub/Sub push subscription](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions) with Cloud Run. A successful HTTP response acknowledges the push. The adapter returns it only after processing and the continuation publish succeed. A push that redelivery cannot fix goes to your `deadLetter` hook, and then the adapter acknowledges it, because Pub/Sub redelivers every non-success response. Grant the push identity permission to invoke the service and grant the service identity permission to publish continuations. This adapter does not use Google Cloud Workflows.
+Use an [authenticated Pub/Sub push subscription](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions) with Cloud Run.
 
-See the [adapter contracts](/docs/api-reference/adapters) for result handling and [the broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow) for the host entry points.
+- **Provide:** a `deadLetter(envelope, error)` hook.
+- **Grant:** the push identity permission to invoke the service, and the service identity permission to publish continuations.
+
+This adapter does not use Google Cloud Workflows.

@@ -1,44 +1,97 @@
 ---
 title: Custom Adapter
-description: Build your own adapter by extending BaseWorkflowAdapter to run workflows on any computing service.
+description: Build an adapter by extending BaseWorkflowAdapter, or reuse the Node helpers to run workflows on your own transport.
 ---
 
-Start with the [built-in runtime adapters](/docs/deployment-architecture). For a runtime with its own checkpoints or callback waits, extend `BaseWorkflowAdapter`. Its loop calls `executeTransit` and dispatches each [TransitResult](/docs/api-reference/adapters#transitresult) to your adapter.
+Goal: run workflows on a runtime that the [built-in adapters](/docs/deployment-architecture) do not cover.
+
+Pick the smallest tool that fits:
+
+| Your runtime | Use |
+|--------------|-----|
+| One process, no checkpoints | [`runInProcess`](#run-in-the-current-process) |
+| A Node message transport | [`processWorkflowMessage` and `deliverWorkflowMessage`](#retry-only-classified-handler-failures) |
+| Its own checkpoints or callback waits | [`BaseWorkflowAdapter`](#implement-the-adapter-hooks) |
 
 ## Implement the adapter hooks
 
-`BaseWorkflowAdapter<TContext, TResult>` takes an execution context and a result type. Expose an entry point that calls the protected `runWorkflowLoop(initialEvent, context)`.
+Extend `BaseWorkflowAdapter<TContext, TResult>` and expose an entry point that calls `runWorkflowLoop(initialEvent, context)`. Implement the protected hooks in the [hook table](/docs/api-reference/adapters#baseworkflowadapter). Each one matches a [TransitResult](/docs/api-reference/adapters#transitresult) status.
 
-| Method | When it runs | Return |
-|--------|--------------|--------|
-| `executeTransit` | Process the current event | `Promise<TransitResult>` |
-| `onFinal` | The workflow returns a final state | `TResult` |
-| `onIdle` | The workflow waits in an idle state | A promise for the next `WorkflowEvent` |
-| `onContinued` | The orchestrator finds an automatic transition | A promise for `result.nextEvent` |
-| `onNoTransition` | The workflow needs an explicit event | A promise for the next `WorkflowEvent` |
+```typescript
+import { firstValueFrom } from 'rxjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { BaseWorkflowAdapter } from 'nestflow-js/adapter';
+import type { TransitResult, WorkflowEvent } from 'nestflow-js/core';
 
-Require an `eventId` at your entry point. Use a producer's stable message ID or a caller-supplied idempotency key. Reuse it for retries and redeliveries of the same logical event. Never reuse it for another event on the same entity. Pass `result.nextEvent` through unchanged for automatic transitions.
+class MyAdapter extends BaseWorkflowAdapter<MyContext, MyResult> {
+	run(event: WorkflowEvent, ctx: MyContext) {
+		return this.runWorkflowLoop(event, ctx);
+	}
 
-The loop throws an `Error` that names the last event once `executeTransit` returns more than 1000 `continued` results in a row, so a cycle of automatic transitions cannot run forever. An `idle` or `no_transition` result starts the count again.
+	protected async executeTransit(event: WorkflowEvent): Promise<TransitResult> {
+		for (let attempt = 0; ; attempt++) {
+			const result = await firstValueFrom(this.orchestrator.transitAttempt({ ...event, attempt }));
+			if (result.status !== 'retry') return result;
+			await sleep(result.delayMs);
+		}
+	}
+
+	protected onFinal(result: Extract<TransitResult, { status: 'final' }>, event: WorkflowEvent): MyResult {
+		return { urn: event.urn, state: result.state };
+	}
+
+	protected onContinued(result: Extract<TransitResult, { status: 'continued' }>) {
+		return Promise.resolve(result.nextEvent);
+	}
+
+	// Wait for your transport to deliver the next event. Define the wait in MyContext.
+	protected onIdle(result: Extract<TransitResult, { status: 'idle' }>, _event: WorkflowEvent, _i: number, ctx: MyContext) {
+		return ctx.nextEvent(result.state, result.timeout);
+	}
+
+	protected onNoTransition(result: Extract<TransitResult, { status: 'no_transition' }>, _event: WorkflowEvent, _i: number, ctx: MyContext) {
+		return ctx.nextEvent(result.state, result.timeout);
+	}
+}
+```
+
+At your entry point:
+
+- Require an `eventId`. Use the producer's stable message ID or a caller-supplied idempotency key.
+- Reuse the `eventId` when the same logical event is redelivered or retried. Never reuse it for a different event on the same entity.
+- Pass `result.nextEvent` through unchanged for automatic transitions.
 
 ## Retry only classified handler failures
 
-Await `firstValueFrom(orchestrator.transit(event))` if you do not need retries. The subscription runs one attempt, even for handlers decorated with `@WithRetry`.
+For no retries, run `firstValueFrom(orchestrator.transit(event))`. Follow the [retry rules](/docs/api-reference/adapters#retries-and-delivery-errors).
 
-For a custom Node transport, subscribe to `processWorkflowMessage(orchestrator, decodedMessage)` from `nestflow-js/adapter`. It validates the envelope and executes one attempt. It returns `{ status: 'retry', nextEvent, delayMs }` for a handler retry and for a busy, missing, or out-of-order event. It does not acknowledge the delivery or publish anything. Publish `nextEvent` after `delayMs`, then acknowledge. `deliverWorkflowMessage(consume, publish, publishDelayed, raw)` does this for you.
+### Node transport
 
-If the runtime owns checkpointing and backoff, implement `executeTransit` with `firstValueFrom(orchestrator.transitAttempt(event))`. Schedule a new attempt only for a `retry` result, after waiting `delayMs`. Keep `eventId` unchanged and increment `attempt`. See the [Durable Lambda adapter](/docs/plugins/durable-lambda) for checkpointed attempts.
+Wrap `processWorkflowMessage` in `deliverWorkflowMessage`. Acknowledge the delivery only after it resolves. Send errors that `isPermanentDeliveryError(error)` reports to the dead-letter target. See [broker factories](/docs/api-reference/adapters#broker-factories).
 
-On the last attempt, a handler failure commits the configured failed state and its exhaustion receipt, then throws `RetryExhaustedException` with the handler error as its `cause`. Do not catch and retry thrown errors. Validation, guard, claim, storage, and post-commit errors are not handler retry signals. For HTTP, preserve the `409 Conflict` response when another transition holds the entity's claim.
+```typescript
+import { firstValueFrom } from 'rxjs';
+import { deliverWorkflowMessage, processWorkflowMessage } from 'nestflow-js/adapter';
 
-To pause an idle entity with a deadline, deliver the result's `timeoutEvent` after `timeout` passes. Its `eventId` is derived, so a repeated delivery replays the receipt. The orchestrator throws `StaleTimeoutException` when the entity has already left the idle state. Treat that as a dropped event, not a failure.
+await deliverWorkflowMessage(
+	(raw) => firstValueFrom(processWorkflowMessage(orchestrator, raw)),
+	publish,
+	publishDelayed,
+	rawMessage,
+);
+```
+
+### Runtime with its own backoff
+
+Use `transitAttempt` as in the sample above. Schedule a new attempt only for a `retry` result, after `delayMs`. Keep `eventId` and increment `attempt`.
+
+To wake an idle entity at its deadline, deliver the result's `timeoutEvent` after `timeout`. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
 
 ## Run in the current process
 
-Subscribe to `runInProcess(orchestrator, initialEvent)` from `nestflow-js/adapter` when no host-specific hooks are needed. It follows automatic transitions and emits when the workflow finishes or needs input. Unsubscribing stops future retries and continuations, but an attempt that has already started can still commit. See the [Node quick start](/docs/quick-start) for a complete example.
+Subscribe to `runInProcess(orchestrator, initialEvent)` when you need no host hooks. See the [Node quick start](/docs/quick-start) and [`runInProcess`](/docs/api-reference/adapters#node-and-message-workers).
 
 ## Related
 
-- [Adapters API](/docs/api-reference/adapters)
-- [Retry and error handling](/docs/recipes/retry-and-error-handling)
-- [Durable Lambda adapter](/docs/plugins/durable-lambda)
+- [Retry and error handling](/docs/recipes/retry-and-error-handling): classify handler failures
+- [Durable Lambda adapter](/docs/plugins/durable-lambda): checkpointed attempts

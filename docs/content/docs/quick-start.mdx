@@ -1,21 +1,39 @@
 ---
 title: Quick Start
-description: Register an order workflow and submit an event with a stable ID.
+description: Run an order workflow in one Node process with an in-memory store.
 ---
 
-Run a complete order workflow in one Node process. This example uses an in-memory entity store and does not need cloud credentials or a database.
+Run an order workflow in one Node process. You need no database or cloud account.
 
 ## Installation
 
-Use NestJS 12 with Node.js 26 or later. See the [NestJS 12 migration guide](https://docs.nestjs.com/migration-guide).
+Use NestJS 12 and Node.js 26 or later. Install the packages:
 
 ```bash
 pnpm add nestflow-js @nestjs/common@12 @nestjs/core@12 reflect-metadata@^0.2.0 rxjs@^7.8.0
+pnpm add -D typescript @types/node
 ```
 
-The TypeScript examples use ESM (`"type": "module"` in `package.json` and `"module": "NodeNext"` in `tsconfig.json`). Enable `experimentalDecorators` and `emitDecoratorMetadata` in `tsconfig.json`.
+Set `"type": "module"` in `package.json`. Create `tsconfig.json`:
 
-## 1. Define Your Entity
+```json
+{
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "NodeNext",
+		"moduleResolution": "NodeNext",
+		"outDir": "dist",
+		"strict": true,
+		"skipLibCheck": true,
+		"experimentalDecorators": true,
+		"emitDecoratorMetadata": true,
+		"verbatimModuleSyntax": true
+	},
+	"include": ["*.ts"]
+}
+```
+
+## 1. Define your entity
 
 Create `order.ts`:
 
@@ -33,9 +51,9 @@ export interface Order {
 }
 ```
 
-## 2. Create an Entity Service
+## 2. Create an entity service
 
-Create `order-entity.service.ts`. The adapter owns claims and receipts. Your service chooses the initial state and ID. The `create()` method is this app's own helper, not part of `WorkflowEntity`; the engine only claims and commits.
+Create `order-entity.service.ts`. `InMemoryWorkflowEntity` implements claims and receipts.
 
 ```typescript
 import { randomUUID } from 'node:crypto';
@@ -54,9 +72,9 @@ export class OrderEntityService extends InMemoryWorkflowEntity<Order, 'status'> 
 }
 ```
 
-This store loses all orders on restart. Do not share a workflow across processes using this store. For durable runs, supply a [storage-backed entity service](/docs/concepts/entity-service).
+It loses orders on restart. For durable runs, write an [entity service](/docs/concepts/entity-service).
 
-## 3. Define a Workflow
+## 3. Define a workflow
 
 Create `order.workflow.ts`:
 
@@ -98,9 +116,11 @@ export class OrderWorkflow {
 }
 ```
 
-## 4. Register the Module
+`processing` is neither idle nor final, so the engine follows `order.complete` on its own.
 
-Create `order.module.ts`. Register `OrderEntityService` under the token used in the workflow definition.
+## 4. Register the module
+
+Create `order.module.ts`:
 
 ```typescript
 import { Module } from '@nestjs/common';
@@ -123,14 +143,14 @@ export class OrderModule {}
 
 ## 5. Submit an event
 
-Create `submit-order.ts`. In an application, use the ID of the command that submits the order. Reuse it if you redeliver the command.
+Create `submit-order.ts`. Use the submit command's ID as `eventId` and reuse it on redelivery.
 
 ```typescript
 import { NestFactory } from '@nestjs/core';
 import { runInProcess } from 'nestflow-js/adapter';
-import type { OrderEntityService } from './order-entity.service.js';
 import { OrchestratorService } from 'nestflow-js/core';
 import { firstValueFrom } from 'rxjs';
+import type { OrderEntityService } from './order-entity.service.js';
 import { OrderModule } from './order.module.js';
 
 const app = await NestFactory.createApplicationContext(OrderModule);
@@ -149,16 +169,25 @@ try {
 }
 ```
 
-Compile and run `submit-order.ts` with your NestJS project. The runner follows `order.complete` and prints `{ status: 'final', state: 'completed', output: { orderId: '…' } }`. `output` is the value the last handler returned.
+## 6. Run it
 
-If another transition holds the entity claim, the call raises `EntityBusyException` (HTTP 409). Requeue the same event with backoff instead of assigning a new ID. `transit()` itself does not retry.
+```bash
+pnpm exec tsc
+node dist/submit-order.js
+```
 
-## Next Steps
+After the Nest log lines, the console prints:
+
+```text
+{ status: 'final', state: 'completed', output: { orderId: '…' } }
+```
+
+`runInProcess` ran `order.submit`, then `order.complete`. `output` is the last handler's return value.
+
+If another transition holds the claim, `runInProcess` raises `EntityBusyException`. Requeue the same event with backoff.
+
+## Next steps
 
 - [Choose a deployment architecture](/docs/deployment-architecture)
-- [Introduction](/docs/introduction) — what NestflowJS is and when to use it
-- [Workflow Concepts](/docs/concepts/workflow-definition) — states, transitions, and events in depth
-- [TransitResult](/docs/api-reference/adapters#transitresult) — understand what `transit()` returns
-- [Retry & Error Handling](/docs/recipes/retry-and-error-handling) — @WithRetry, UnretriableException, payload validation
-- [Durable Lambda](/docs/plugins/durable-lambda) — deploy to AWS Lambda with durable execution
-- [Examples](/docs/examples/lambda-order-state-machine) — complete working example
+- [Workflow concepts](/docs/concepts/workflow-definition): states, transitions, and events
+- [Retry and error handling](/docs/recipes/retry-and-error-handling)

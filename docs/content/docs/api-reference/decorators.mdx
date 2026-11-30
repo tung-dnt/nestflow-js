@@ -1,257 +1,148 @@
 ---
 title: Decorators
-description: Decorators provide a declarative way to define workflows and event handlers in NestflowJS.
+description: Signatures, options, and defaults for the NestflowJS workflow decorators.
 ---
 
+All decorators import from `nestflow-js/core`. Usage is in [events and handlers](/docs/concepts/events-and-handlers).
 
 ## @Workflow
 
-Marks a class as a workflow definition.
-
-### Signature
+Marks a class as a workflow definition. Class decorator.
 
 ```typescript
 @Workflow<T, Event, State>(definition: WorkflowDefinition<T, Event, State>)
 ```
 
-### Parameters
+| Parameter | Type | Meaning |
+|-----------|------|---------|
+| `definition` | [`WorkflowDefinition`](/docs/api-reference/interfaces#workflowdefinition) | The workflow's name, states, transitions, and entity service. |
 
-- `definition`: Workflow definition object containing:
-  - `name`: Name of the workflow. Classes with the same `name` and different `version` values form one workflow.
-  - `version?`: Definition version, default `1`. See [versioned definitions](/docs/concepts/workflow-definition#versioned-definitions).
-  - `states`: State configuration
-    - `finals`: Array of final states
-    - `idles`: Array of idle states. An entry can set `timeout` and `onTimeout`. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).
-    - `failed`: Failed state
-  - `transitions`: Array of transition definitions
-  - `entityService`: Injection token for entity service
-
-### Example
-
-```typescript
-@Workflow({
-  name: 'OrderWorkflow',
-  states: {
-    finals: [OrderStatus.Completed, OrderStatus.Failed],
-    idles: [OrderStatus.Pending],
-    failed: OrderStatus.Failed,
-  },
-  transitions: [
-    {
-      from: [OrderStatus.Pending],
-      to: OrderStatus.Processing,
-      event: 'order.submit',
-    },
-  ],
-  entityService: 'entity.order',
-})
-export class OrderWorkflow {
-	@OnEvent('order.submit')
-	onSubmit(@Entity() order: Order) {
-		return { orderId: order.id };
-	}
-}
-```
+See [workflow definition](/docs/concepts/workflow-definition) for a full example.
 
 ## @OnEvent
 
-Defines an event handler for a specific event.
-
-### Signature
+Registers a method as the handler for one event. Method decorator.
 
 ```typescript
 @OnEvent(event: string, options?: { timeout?: Duration })
 ```
 
-### Parameters
-
-- `event`: The event name that triggers this handler
-- `options.timeout?`: A [`Duration`](/docs/api-reference/interfaces#duration). When the handler runs past it, the handler's `@Execution()` signal aborts and the attempt fails with `HandlerTimeoutException`. JavaScript cannot stop a running handler, so the handler must watch the signal.
-
-### Example
+| Parameter | Type | Default | Meaning |
+|-----------|------|---------|---------|
+| `event` | `string` | required | Event name. One handler per event name in a workflow class. |
+| `options.timeout` | [`Duration`](/docs/api-reference/interfaces#duration) | none | Bounds the attempt. See [long-running handlers](/docs/concepts/events-and-handlers#long-running-handlers). |
 
 ```typescript
-@OnEvent('order.submit')
-async onSubmit(@Entity() entity: Order, @Payload() data: any) {
-  // Handle the event
-  return entity;
+@OnEvent('order.submit', { timeout: { seconds: 30 } })
+onSubmit(@Entity() order: Order) {
+	return { orderId: order.id };
 }
 ```
 
 ## @OnDefault
 
-Defines a fallback for a known event with no valid transition. It does not run for unknown events or when guards block an otherwise matching transition in an idle state. Broker adapters may defer an unmatched event and redeliver it, so the fallback can run once per delivery: keep it idempotent.
-
-### Signature
+Registers the fallback for a known event with no valid transition. Method decorator. Write it without parentheses.
 
 ```typescript
 @OnDefault
+fallback(entity: Order, event: string, payload?: unknown): Promise<Order>
 ```
 
-### Example
+| Argument | Value |
+|----------|-------|
+| `entity` | The claimed entity. |
+| `event` | The event name. |
+| `payload` | The payload after `@Payload(schema)` validation. |
 
-```typescript
-@OnDefault
-async fallback(entity: Order, event: string, payload?: any) {
-  console.warn(`Unhandled event: ${event}`);
-  return entity;
-}
-```
+See [@OnDefault](/docs/concepts/events-and-handlers#ondefault) for when it runs.
 
 ## @Entity
 
-Injects the entity being processed into the handler method.
-
-### Signature
+Injects the claimed entity. Parameter decorator.
 
 ```typescript
 @Entity()
 ```
 
-### Example
-
-```typescript
-@OnEvent('order.submit')
-async onSubmit(@Entity() entity: Order) {
-  console.log('Processing order:', entity.id);
-  return entity;
-}
-```
-
 ## @Payload
 
-Injects the event payload into the handler. To validate the payload, pass a schema and register a `payloadValidator`.
-
-### Signature
+Injects the event payload. Parameter decorator.
 
 ```typescript
-@Payload<P>(dto?: P)
+@Payload<P>(schema?: P)
 ```
 
-### Parameters
+| Parameter | Type | Meaning |
+|-----------|------|---------|
+| `schema` | `P` | Passed to the registered [`payloadValidator`](/docs/api-reference/interfaces#payloadvalidator). The handler receives the validated value. |
 
-- `dto?`: Optional schema passed to the registered payload validator
-
-### Example
+Without `schema` the payload passes through unchecked. Use one `@Payload(schema)` per handler. Guards and `@OnDefault` read the validated value.
 
 ```typescript
 @OnEvent('order.submit')
-async onSubmit(
-  @Entity() entity: Order,
-  @Payload(SubmitOrderDto) data: SubmitOrderDto
-) {
-  // data is validated and transformed
-  return entity;
-}
+onSubmit(@Payload(SubmitSchema) data: z.infer<typeof SubmitSchema>) {}
 ```
 
 ## @EventId
 
-Injects `WorkflowEvent.eventId` as a `string`. The ID stays the same across retry attempts and redeliveries. Pair the ID with the entity ID when the downstream idempotency key must be unique across entities.
+Injects `WorkflowEvent.eventId` as a `string`. Parameter decorator.
 
 ```typescript
 @EventId()
 ```
 
-## @Execution
-
-Injects the attempt's `WorkflowExecution`: an `AbortSignal` named `signal`, and `heartbeat()`. `heartbeat()` renews the claim's lease and checks whether cancellation was requested. The signal aborts when the handler passes its `@OnEvent` timeout, or when a `heartbeat()` finds that the lease is lost or that cancellation was requested. A later `heartbeat()` throws the abort reason. It throws `LeaseRenewalUnsupportedException` if the entity service's claim has no `renew()`.
-
 ```typescript
-import { Entity, Execution, OnEvent, type WorkflowExecution } from 'nestflow-js/core';
-
-@OnEvent('report.build', { timeout: { minutes: 10 } })
-async build(@Entity() report: Report, @Execution() { signal, heartbeat }: WorkflowExecution) {
-  for (const chunk of report.chunks) {
-    signal.throwIfAborted();
-    await render(chunk, { signal });
-    await heartbeat();
-  }
+@OnEvent('order.payment')
+pay(@Entity() order: Order, @EventId() eventId: string) {
+	return this.gateway.charge(order.total, { idempotencyKey: `${order.id}:${eventId}` });
 }
 ```
 
+See [event IDs](/docs/concepts/events-and-handlers#event-ids) for the idempotency rules.
+
+## @Execution
+
+Injects the attempt's [`WorkflowExecution`](/docs/api-reference/interfaces#workflowexecution). Parameter decorator.
+
+```typescript
+@Execution()
+```
+
+| Member | Meaning |
+|--------|---------|
+| `signal` | Aborts on the `@OnEvent` timeout, a lost lease, or a cancellation request. |
+| `heartbeat()` | Renews the lease and checks for cancellation. |
+
 See [long-running handlers](/docs/concepts/events-and-handlers#long-running-handlers).
+
+```typescript
+@OnEvent('report.build')
+async build(@Execution() { signal, heartbeat }: WorkflowExecution) {
+	signal.throwIfAborted();
+	await heartbeat();
+}
+```
 
 ## @WithRetry
 
-Attaches handler retry configuration for adapters. The Durable Lambda, message-broker, and in-process adapters read it. Subscribing to `OrchestratorService.transit()` directly runs one attempt regardless of this configuration.
-
-```typescript
-import { WithRetry, RetryStrategy } from 'nestflow-js/core';
-```
-
-### Signature
+Sets the retry budget and backoff for one handler. Method decorator.
 
 ```typescript
 @WithRetry(config: BackoffRetryConfig)
 ```
 
-### Parameters
+| Parameter | Type | Meaning |
+|-----------|------|---------|
+| `config` | [`BackoffRetryConfig`](/docs/api-reference/interfaces#backoffretryconfig) | Fields, defaults, and delay formulas. A `maxAttempts` that is not a positive integer fails at startup. |
 
-- `config`: Retry configuration object:
-  - `maxAttempts`: Positive safe integer. Maximum total attempts, including the initial attempt.
-  - `strategy?`: Backoff strategy (`RetryStrategy.FIXED` | `RetryStrategy.EXPONENTIAL` | `RetryStrategy.EXPONENTIAL_JITTER`). Defaults to `RetryStrategy.EXPONENTIAL_JITTER`
-  - `initialDelay?`: Base delay in milliseconds (default 1000)
-  - `backoffMultiplier?`: Multiplier per attempt (default 2)
-  - `maxDelay?`: Upper bound in milliseconds (default 60000)
-  - `jitter?`: `true` for full jitter, `0`-`1` for partial jitter
-
-### Example
+The adapters read this configuration. Calling `OrchestratorService.transit()` directly runs one attempt. See [retries and error handling](/docs/recipes/retry-and-error-handling) for failure outcomes.
 
 ```typescript
+import { Entity, OnEvent, RetryStrategy, WithRetry } from 'nestflow-js/core';
+
 @OnEvent('order.payment')
-@WithRetry({
-  maxAttempts: 3,
-  strategy: RetryStrategy.EXPONENTIAL,
-  initialDelay: 1000,
-  maxDelay: 30000,
-})
-async processPayment(@Entity() entity: Order) {
-	// A retry-aware adapter allows up to three total attempts.
-	return entity;
+@WithRetry({ maxAttempts: 3, strategy: RetryStrategy.EXPONENTIAL, initialDelay: 1000, maxDelay: 30000 })
+async processPayment(@Entity() order: Order) {
+	return order;
 }
 ```
-
-## Usage Example
-
-```typescript
-@Workflow({
-  name: 'OrderWorkflow',
-  states: {
-    finals: [OrderStatus.Completed],
-    idles: [OrderStatus.Pending],
-    failed: OrderStatus.Failed,
-  },
-  transitions: [
-    {
-      from: [OrderStatus.Pending],
-      to: OrderStatus.Processing,
-      event: 'order.submit',
-    },
-  ],
-  entityService: 'entity.order',
-})
-export class OrderWorkflow {
-  @OnEvent('order.submit')
-  @WithRetry({ maxAttempts: 3, strategy: RetryStrategy.EXPONENTIAL })
-  async onSubmit(
-    @Entity() entity: Order,
-    @Payload(SubmitOrderDto) data: SubmitOrderDto
-  ) {
-    // Process order
-    return entity;
-  }
-
-  @OnDefault
-  async fallback(entity: Order, event: string, payload?: any) {
-    console.warn(`Unhandled event: ${event}`);
-    return entity;
-  }
-}
-```
-
-## Related
-
-- [Workflow Module](/docs/api-reference/workflow-module)
-- [Services](/docs/api-reference/services)
-- [Interfaces](/docs/api-reference/interfaces)

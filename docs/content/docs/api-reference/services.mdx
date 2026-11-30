@@ -1,12 +1,12 @@
 ---
 title: Services
-description: Core services provided by the workflow module including OrchestratorService and RouterFactory.
+description: OrchestratorService, RouterFactory, and RouterService from nestflow-js/core.
 ---
 
 
 ## OrchestratorService
 
-The main service responsible for orchestrating workflow execution and state transitions.
+Runs workflow events and commits state transitions. Every method returns a cold Observable.
 
 ### Import
 
@@ -16,53 +16,17 @@ import { OrchestratorService } from 'nestflow-js/core';
 
 ### Methods
 
+| Method | Returns | Use |
+|--------|---------|-----|
+| `transit(event)` | `Observable<TransitResult>` | Run one attempt. Never schedules handler retries. |
+| `transitAttempt(event)` | `Observable` of `TransitResult` or `RetryRequest` | Run one attempt for an adapter that honors `@WithRetry`. |
+| `requestCancellation(event, urn, workflow?)` | `Observable<boolean>` | Persist a stop request. |
+
 #### `transit(event)`
-
-Returns a cold Observable. Each subscription runs one attempt, emits one result on success, and completes. Errors go to the subscriber. Handler retries are not scheduled, even with `@WithRetry`.
-
-##### Signature
 
 ```typescript
 transit(params: WorkflowEvent): Observable<TransitResult>
 ```
-
-Pass an [`WorkflowEvent`](/docs/api-reference/interfaces#workflowevent) with a stable `eventId`. Subscribing again starts another attempt; a committed event uses its stored receipt instead of executing the handler again. Unsubscribing stops delivery to that observer, not work already started. A handler error commits the failed state and propagates, because `transit()` never retries. The result carries the committed handler's return value as `output`. A replay from a receipt returns the same value.
-
-A receipt belongs to one entity, one event name, and one `eventId`. Redelivering an event with the same three values replays its receipt. Sending a different event with the same `eventId` to the entity runs that event. The orchestrator passes `claimTransition(urn, key)` the key `JSON.stringify([event, eventId])`, so an entity service stores receipts under that string, not under the bare event ID. `@EventId()`, history entries, logs, and the IDs derived for continuation and timeout events still use the original `eventId`.
-
-#### `transitAttempt(event)`
-
-Returns a cold Observable for one adapter attempt per subscription. When the handler's `@WithRetry` budget has another attempt after `event.attempt`, a handler error emits a retry request instead of failing the attempt.
-
-```typescript
-transitAttempt(params: WorkflowEvent): Observable<TransitResult | RetryRequest>;
-
-type RetryRequest = { status: 'retry'; delayMs: number };
-```
-
-| Outcome | Behavior |
-|---------|----------|
-| Event already committed | Uses the stored receipt instead of running the handler. An `exhausted` receipt raises `RetryExhaustedException`. |
-| Retryable handler error and attempts remain | Releases the claim and emits `{ status: 'retry', delayMs }`. Deliver the same `eventId` with `attempt + 1` after `delayMs`. |
-| Retryable handler error on the last attempt, or no `@WithRetry` | Commits the failure state with an `exhausted` receipt and throws `RetryExhaustedException` with the handler error as its `cause`. Redelivery of that event throws it again, without a `cause` and without running the handler. |
-| `UnretriableException` from the handler | Commits the failure state with an `unretriable` receipt and returns `{ status: 'final', state }`. |
-| Handler passes its `@OnEvent` timeout | Counts as a handler failure with `HandlerTimeoutException`. |
-
-A delivery system can act on these errors:
-
-| Error | HTTP status | Meaning |
-|---------|----------|
-| `EntityBusyException` | 409 | Another transition holds the entity's claim and this event has no receipt. |
-| `EntityNotFoundException` | 400 | The entity does not exist yet. An event that overtook its creation can succeed later. |
-| `NoMatchingTransitionException` | 400 | No transition accepts the event in the entity's current state. An out-of-order event can match later. |
-| `UnknownWorkflowEventException` | 400 | No workflow handles the event, several do and the event names none, or the entity's definition version has no handler for it. |
-| `StaleTimeoutException` | none | A timeout event arrived after the entity left the idle state it expires. |
-| `RetryExhaustedException` | none | The event's retry budget is spent and the entity is in its failed state. |
-| `InvalidPayloadException` | 400 | The payload failed the handler's `@Payload(schema)`. |
-
-A blank or missing event ID raises `BadRequestException`. The payload is validated before guards and the `@OnDefault` handler run, so they read the validated value. If guards rule out an otherwise matching transition in an idle state, the attempt returns `idle` instead. Validation, guard, storage, and post-commit errors propagate without requesting a retry. An error from `heartbeat()`'s lease renewal or cancellation check is a storage error: the attempt releases its claim and throws it without committing the failed state.
-
-Promise-based callers can subscribe and await the single result with `firstValueFrom`:
 
 ```typescript
 import { firstValueFrom } from 'rxjs';
@@ -75,42 +39,84 @@ const result = await firstValueFrom(orchestrator.transit({
 }));
 ```
 
-#### `requestCancellation(event, urn, workflow?)`
+Pass a [`WorkflowEvent`](/docs/api-reference/interfaces#workflowevent) with a stable `eventId`. Each subscription runs one attempt and emits one [`TransitResult`](/docs/api-reference/adapters#transitresult).
 
-Returns a cold Observable that persists a cancellation request when the entity service exposes `cancellation`. Pass `workflow` when several workflows handle `event`.
+- A committed event replays its stored receipt, and `output` stays the same.
+- A handler error commits the failed state and throws `RetryExhaustedException` with the handler error as `cause`, even with `@WithRetry`.
+- `UnretriableException` commits the failed state and returns `{ status: 'final', state }`.
+- Unsubscribing stops delivery to that observer, not work already started.
+
+##### Receipt key
+
+The orchestrator calls `claimTransition(urn, key)` with `key = JSON.stringify([event, eventId])`. Store receipts under that string. `@EventId()`, history, logs, and derived IDs keep the original `eventId`.
+
+#### `transitAttempt(event)`
+
+```typescript
+transitAttempt(params: WorkflowEvent): Observable<TransitResult | RetryRequest>;
+
+type RetryRequest = { status: 'retry'; delayMs: number };
+```
+
+When the handler's `@WithRetry` budget has an attempt left, a handler error emits a retry request. See [retries](/docs/api-reference/adapters#retries-and-delivery-errors) for how to deliver it.
+
+| Outcome | Behavior |
+|---------|----------|
+| Event already committed | Uses the stored receipt. An `exhausted` receipt throws `RetryExhaustedException`. |
+| Retryable handler error, attempts left | Releases the claim and emits `{ status: 'retry', delayMs }`. |
+| Retryable handler error on the last attempt, or no `@WithRetry` | Commits the failed state with an `exhausted` receipt. Throws `RetryExhaustedException` with the handler error as `cause`. Redelivery throws it again, without `cause`. |
+| `UnretriableException` | Commits the failed state with an `unretriable` receipt. Returns `{ status: 'final', state }`. |
+| Handler passes its `@OnEvent` timeout | Counts as a handler failure with `HandlerTimeoutException`. |
+
+An error from `heartbeat()` is a storage error. The attempt releases its claim and throws without committing the failed state.
+
+#### Errors
+
+All come from `nestflow-js/exception`.
+
+| Error | HTTP status | Meaning |
+|-------|-------------|---------|
+| `EntityBusyException` | 409 | Another transition holds the entity's claim and this event has no receipt. |
+| `WorkflowCancelledException` | 409 | The entity is cancelled, or cancellation was seen before the result. |
+| `EntityNotFoundException` | 400 | The entity does not exist yet. The event can succeed later. |
+| `NoMatchingTransitionException` | 400 | No transition accepts the event in the current state. An out-of-order event can match later. |
+| `UnknownWorkflowEventException` | 400 | No workflow handles the event, several do and the event names none, or the entity's definition version has no handler for it. |
+| `InvalidPayloadException` | 400 | The payload failed the handler's `@Payload(schema)`. |
+| `StaleTimeoutException` | none | A timeout event arrived after the entity left the idle state it expires. |
+| `RetryExhaustedException` | none | The handler's retry budget is spent and the entity is in its failed state. |
+| `HandlerTimeoutException` | none | The handler passed its timeout. It surfaces as the `cause` of `RetryExhaustedException`. |
+| `LeaseRenewalUnsupportedException` | none | The handler called `heartbeat()` but the claim has no `renew()`. |
+| `UnretriableException` | none | You throw it from a handler to skip retries. The failed state commits and the result is `final`. |
+| `RedeliveryExhaustedException` | none | A broker adapter deferred the event 8 times. Thrown by `processWorkflowMessage`. |
+
+A blank or missing `eventId` throws `BadRequestException`.
+
+#### `requestCancellation(event, urn, workflow?)`
 
 ```typescript
 requestCancellation(event: string, urn: string | number, workflow?: string): Observable<boolean>
 ```
 
+Persists an idempotent stop request through the entity service's `cancellation` store. Emits `false` when the entity does not exist. Pass `workflow` when several workflows handle `event`.
+
+| Throws | When |
+|--------|------|
+| `BadRequestException` | The entity service has no `cancellation` store. |
+| `UnknownWorkflowEventException` | No workflow handles `event`, or several do and you passed no `workflow`. |
+
+See [Cancellation](/docs/api-reference/workflow-module#cancellation) for what a cancelled entity does.
+
 ### Telemetry
 
-When a `WORKFLOW_TELEMETRY` provider is registered (see [Workflow Module](/docs/api-reference/workflow-module#transition-telemetry)), each attempt reports through `log()` and `trace()`. Every record carries `workflow`, `event`, `attempt`, `urn`, and `eventId`. An event that no workflow handles produces a `trace()` record without these fields. Records never carry payloads or raw errors.
-
-A `trace()` record adds `startedAtMs`, `durationMs`, and an `outcome`: a result status (`final`, `idle`, `continued`, or `no_transition`), `retry`, or `error`. A `log()` record adds a `kind`:
-
-| `kind` | Meaning | Extra fields |
-|--------|---------|--------------|
-| `claim_busy` | Another transition holds the entity's claim. | none |
-| `commit_unconfirmed` | `commit()` failed, so the transition is unconfirmed. | none |
-| `retry_requested` | `transitAttempt()` returned a retry request. | none |
-| `receipt_replayed` | A stored receipt replaced a handler run. | `outcome` |
-| `transition_committed` | The transition was committed. | `from`, `to`, `outcome` |
+Register `WORKFLOW_TELEMETRY` to receive `log()` and `trace()` records. See [transition telemetry](/docs/api-reference/workflow-module#transition-telemetry).
 
 ### Lifecycle
 
-The service initializes routes on module initialization (`onModuleInit`):
-
-1. Discovers all workflow classes
-2. Extracts workflow definitions and handlers
-3. Resolves entity services
-4. Builds route map for event handling
-
-Initialization throws when a workflow class is not a singleton: request-scoped, transient-scoped, or injecting a request-scoped provider. Discovery would find an unbuilt prototype, and the handlers would run on nothing.
+The orchestrator builds its routes in `onModuleInit` and fails startup on a mismatched definition. See [startup checks](/docs/concepts/workflow-definition#startup-checks). A workflow that injects a request-scoped provider also fails.
 
 ## RouterFactory
 
-Factory for creating router helpers that assist with state routing logic.
+Creates the router helper for one event of one workflow definition. The orchestrator calls it for each route, so you rarely call it yourself.
 
 ### Import
 
@@ -118,13 +124,7 @@ Factory for creating router helpers that assist with state routing logic.
 import { RouterFactory } from 'nestflow-js/core';
 ```
 
-### Methods
-
-#### `create(event, entityService, workflowDefinition)`
-
-Creates a new router helper instance.
-
-##### Signature
+### `create(event, entityService, workflowDefinition)`
 
 ```typescript
 create<T, Event, State>(
@@ -134,13 +134,11 @@ create<T, Event, State>(
 ): RouterService<T, Event, State>
 ```
 
+The router uses the registration's `payloadValidator`.
+
 ## RouterService
 
-Service responsible for routing workflow events to appropriate handlers.
-
-### Note
-
-This service is used internally by `OrchestratorService` and typically doesn't need to be used directly.
+Matches transitions and validates payloads for one route. It is internal to `OrchestratorService`. Do not use it directly.
 
 ## Related
 
