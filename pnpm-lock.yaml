@@ -190,11 +190,11 @@ importers:
         version: 7.8.2
     devDependencies:
       '@aws/durable-execution-sdk-js':
-        specifier: 1.1.7
-        version: 1.1.7
+        specifier: 3.2.0
+        version: 3.2.0
       '@aws/durable-execution-sdk-js-testing':
-        specifier: 1.1.1
-        version: 1.1.1(@aws/durable-execution-sdk-js@1.1.7)
+        specifier: 1.4.0
+        version: 1.4.0(@aws/durable-execution-sdk-js@3.2.0)
       '@nestjs/common':
         specifier: ^12.6.2
         version: 12.6.3(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -257,7 +257,7 @@ importers:
         version: 16.19.7(@types/mdx@2.0.14)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(fumadocs-core@16.19.7(@mdx-js/mdx@3.1.1)(@types/estree-jsx@1.0.5)(@types/hast@3.0.5)(@types/mdast@4.0.4)(@types/react@19.3.3)(lucide-react@1.84.0(@types/react@19.3.3)(react@19.3.1))(next@16.4.6(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(zod@4.6.7))(next@16.4.6(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(tailwindcss@4.3.5)
       mermaid:
         specifier: ^12.3.0
-        version: 12.4.0
+        version: 12.3.0
       next:
         specifier: ^16.4.6
         version: 16.4.6(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -352,10 +352,10 @@ importers:
         version: 3.1179.0
       '@aws-sdk/lib-dynamodb':
         specifier: ^3.958.0
-        version: 3.1179.0(@aws-sdk/client-dynamodb@3.1179.0)
+        version: 3.1178.0(@aws-sdk/client-dynamodb@3.1179.0)
       '@aws/durable-execution-sdk-js':
-        specifier: 1.1.7
-        version: 1.1.7
+        specifier: 3.2.0
+        version: 3.2.0
       '@nestjs/common':
         specifier: ^12.6.2
         version: 12.6.3(class-transformer@0.5.1)(class-validator@0.15.1)(reflect-metadata@0.2.2)(rxjs@7.8.2)
@@ -373,7 +373,7 @@ importers:
         version: 0.15.1
       dynamodb-toolbox:
         specifier: ^2.7.4
-        version: 2.11.2(@aws-sdk/client-dynamodb@3.1179.0)(@aws-sdk/lib-dynamodb@3.1179.0(@aws-sdk/client-dynamodb@3.1179.0))(@aws-sdk/util-dynamodb@3.996.9(@aws-sdk/client-dynamodb@3.1179.0))(zod@4.6.7)
+        version: 2.11.2(@aws-sdk/client-dynamodb@3.1179.0)(@aws-sdk/lib-dynamodb@3.1178.0(@aws-sdk/client-dynamodb@3.1179.0))(@aws-sdk/util-dynamodb@3.996.9(@aws-sdk/client-dynamodb@3.1179.0))(zod@4.6.7)
       nestflow-js:
         specifier: workspace:*
         version: link:../..
@@ -441,6 +441,10 @@ packages:
     resolution: {integrity: sha512-yyuLJj13bfNTcMGQ4NlEoKUqG1UST6cjxZY4pU37cmIRdtJdOfo62ewu1U7t77B8vefcTGOtNjGG0e7vHUVIuw==}
     engines: {node: '>=20.0.0'}
 
+  '@aws-sdk/client-lambda@3.1178.0':
+    resolution: {integrity: sha512-eEpEiEaEDEZV9JanE+N/Y3mcIYKy0tc/BtFDgA6N+SPQQR1TP1Hctnq+nDkLBRUh2jv0bi25wwZnr6jezX6Sfg==}
+    engines: {node: '>=20.0.0'}
+
   '@aws-sdk/client-lambda@3.1179.0':
     resolution: {integrity: sha512-qheF9Oo61bsFC/PfXYA57sbd5/r/tSryVgZyumqpJzlXFQALIr4he6zkDBFmgdgam+xL7egQZwweK8Y82DBxUw==}
     engines: {node: '>=20.0.0'}
@@ -489,11 +493,11 @@ packages:
     resolution: {integrity: sha512-8q1ICxcDjHId3bBryuu/j+1L9y5/3uQnwzLDt5j2ElcjZSoWmFtymdJy7OjLrluSMe0Z4mq5bcH4fxBXvlEHfw==}
     engines: {node: '>=20.0.0'}
 
-  '@aws-sdk/lib-dynamodb@3.1179.0':
-    resolution: {integrity: sha512-YOCQsj1kSDBPZadc3RLtHL4hSAXCqfvPYWigXbjzcBqardBGFG82Pfx70LGPse1bnxrTw153EiTr9Q0E+HXOsA==}
+  '@aws-sdk/lib-dynamodb@3.1178.0':
+    resolution: {integrity: sha512-YQ4m9e3PdPIROFfpp3E34FN3xERS6mzOL8EuFyNw0V5zpo8OvgPBOfmbBcZrxlI8BR2/Msa3CzgkpO5IeokERA==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
-      '@aws-sdk/client-dynamodb': ^3.1179.0
+      '@aws-sdk/client-dynamodb': ^3.1178.0
 
   '@aws-sdk/middleware-endpoint-discovery@3.972.40':
     resolution: {integrity: sha512-9g7AAX6qmX1QT+35RHa39e3J2SywayBfnFZNlsvqn0qRP20GEmW5VmR1nms3+vUkc3ZP3wKhFOfEqDpeXP2pYQ==}
@@ -525,15 +529,15 @@ packages:
     resolution: {integrity: sha512-rG8QVx4DOrJWptsogu1Aq+CDsnPKaBrAlJpKLxrJrIDXAq1ElnW0yQjjBnlWSXll0cDakCG6UDvaqwz0A9d9Og==}
     engines: {node: '>=20.0.0'}
 
-  '@aws/durable-execution-sdk-js-testing@1.1.1':
-    resolution: {integrity: sha512-4zjEDKBKmKl2Nu9FFF+RgnmOp2yKuqHegxRfGQXI+sinCQsz6FX3ESlzAFVOWXkt0KgdhoQvwVTWRrXQVFgegA==}
+  '@aws/durable-execution-sdk-js-testing@1.4.0':
+    resolution: {integrity: sha512-BZQl85zgDjUnUkx8gUpbKyWlZr4uKSS8b4uTH8iOEGtj0YH56vDGCPE1Ah+2zpVLZoWL/P/kaR9UYrStkA7oJg==}
     engines: {node: '>=22'}
     hasBin: true
     peerDependencies:
-      '@aws/durable-execution-sdk-js': ^1.0.1
+      '@aws/durable-execution-sdk-js': '>=1.0.1 <4.0.0'
 
-  '@aws/durable-execution-sdk-js@1.1.7':
-    resolution: {integrity: sha512-Fq0PzZZ0C/Ymvz1VAti4XMM/L/VAEdOEn/lxHm+SXBiAGiYBTkf3ZYjOCJqm42YCw1RBtdXyLGYEaqwSMlSIUA==}
+  '@aws/durable-execution-sdk-js@3.2.0':
+    resolution: {integrity: sha512-JBVxOAqV1G/0Ha3Hhz09kDqaIHeEQDcWVwGH0mE10jZrXtNGjFMEj5NZCCrBWL6tv3ApEpxngbDG7D4V5kuBJQ==}
     engines: {node: '>=22'}
 
   '@aws/lambda-invoke-store@0.3.0':
@@ -1889,8 +1893,8 @@ packages:
   '@sinonjs/commons@3.0.1':
     resolution: {integrity: sha512-K3mCHKQ9sVh8o1C9cxkwxaOmXoAMlDxC1mYyHrjqOWEcBjYr76t96zL2zlj5dUGZ3HSw240X1qgH3Mjf1yJWpQ==}
 
-  '@sinonjs/fake-timers@13.0.5':
-    resolution: {integrity: sha512-36/hTbH2uaWuGVERyC6da9YwGWnzUZXuPro/F2LfsdOsLnCojz/iSH8MxUt/FD2S5XBSVPhmArFUXcpCQ2Hkiw==}
+  '@sinonjs/fake-timers@15.5.0':
+    resolution: {integrity: sha512-i7HpIYIsUmdSTQbtBjs2b3VqMgDsVDWfzVPV3MuUrXVqJNZmzFB8YJeM9SPms2bGg5zg7HvKH31sPS1WoLLRFg==}
 
   '@smithy/core@3.41.1':
     resolution: {integrity: sha512-24LyiHSY0R/MLcbTylurWXU6Uy4lzI6KJgsdzxkNnjT9/OLWc2zGPb/3k5AM1f0vcgCGrExanUG339t+TBiIrA==}
@@ -3813,8 +3817,8 @@ packages:
     resolution: {integrity: sha512-Snk314V5ayFLhp3fkUREub6WtjBfPdCPY1Ln8/8munuLuiYhsABgBVWsozAG+MWMbVEvcdcpbi9R7ww22l9Q3g==}
     engines: {node: '>=18'}
 
-  mermaid@12.4.0:
-    resolution: {integrity: sha512-j2gvsGUFeS/53WdYLl9H5G2YtMZX9G/PlCvV3E5Pf4j5XSnK19DwazU6wki7OTcKeYKed7+qujRDLhy8NV2zBg==}
+  mermaid@12.3.0:
+    resolution: {integrity: sha512-4113TdXeLAsMruJ79OpFL5O8+LTFXhQqZ260rF3tgUmiNAtRm4Uume04I+65PRN6yZ69J4f8rVYWW8zRk65UYw==}
     engines: {node: '>=22.12.0'}
 
   micromark-core-commonmark@2.0.4:
@@ -4927,6 +4931,17 @@ snapshots:
       '@smithy/types': 4.20.0
       tslib: 2.9.1
 
+  '@aws-sdk/client-lambda@3.1178.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/credential-provider-node': 3.972.99
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
   '@aws-sdk/client-lambda@3.1179.0':
     dependencies:
       '@aws-sdk/core': 3.981.2
@@ -5045,7 +5060,7 @@ snapshots:
       mnemonist: 0.38.3
       tslib: 2.9.1
 
-  '@aws-sdk/lib-dynamodb@3.1179.0(@aws-sdk/client-dynamodb@3.1179.0)':
+  '@aws-sdk/lib-dynamodb@3.1178.0(@aws-sdk/client-dynamodb@3.1179.0)':
     dependencies:
       '@aws-sdk/client-dynamodb': 3.1179.0
       '@aws-sdk/core': 3.981.2
@@ -5104,16 +5119,17 @@ snapshots:
       '@smithy/types': 4.20.0
       tslib: 2.9.1
 
-  '@aws/durable-execution-sdk-js-testing@1.1.1(@aws/durable-execution-sdk-js@1.1.7)':
+  '@aws/durable-execution-sdk-js-testing@1.4.0(@aws/durable-execution-sdk-js@3.2.0)':
     dependencies:
-      '@aws-sdk/client-lambda': 3.1179.0
-      '@aws/durable-execution-sdk-js': 1.1.7
-      '@sinonjs/fake-timers': 13.0.5
+      '@aws-sdk/client-lambda': 3.1178.0
+      '@aws/durable-execution-sdk-js': 3.2.0
+      '@sinonjs/fake-timers': 15.5.0
       commander: 14.0.3
 
-  '@aws/durable-execution-sdk-js@1.1.7':
+  '@aws/durable-execution-sdk-js@3.2.0':
     dependencies:
-      '@aws-sdk/client-lambda': 3.1179.0
+      '@aws-sdk/client-lambda': 3.1178.0
+      '@types/aws-lambda': 8.10.164
 
   '@aws/lambda-invoke-store@0.3.0': {}
 
@@ -6252,7 +6268,7 @@ snapshots:
     dependencies:
       type-detect: 4.0.8
 
-  '@sinonjs/fake-timers@13.0.5':
+  '@sinonjs/fake-timers@15.5.0':
     dependencies:
       '@sinonjs/commons': 3.0.1
 
@@ -7316,10 +7332,10 @@ snapshots:
       readable-stream: 3.6.2
       stream-shift: 1.0.3
 
-  dynamodb-toolbox@2.11.2(@aws-sdk/client-dynamodb@3.1179.0)(@aws-sdk/lib-dynamodb@3.1179.0(@aws-sdk/client-dynamodb@3.1179.0))(@aws-sdk/util-dynamodb@3.996.9(@aws-sdk/client-dynamodb@3.1179.0))(zod@4.6.7):
+  dynamodb-toolbox@2.11.2(@aws-sdk/client-dynamodb@3.1179.0)(@aws-sdk/lib-dynamodb@3.1178.0(@aws-sdk/client-dynamodb@3.1179.0))(@aws-sdk/util-dynamodb@3.996.9(@aws-sdk/client-dynamodb@3.1179.0))(zod@4.6.7):
     dependencies:
       '@aws-sdk/client-dynamodb': 3.1179.0
-      '@aws-sdk/lib-dynamodb': 3.1179.0(@aws-sdk/client-dynamodb@3.1179.0)
+      '@aws-sdk/lib-dynamodb': 3.1178.0(@aws-sdk/client-dynamodb@3.1179.0)
       '@aws-sdk/util-dynamodb': 3.996.9(@aws-sdk/client-dynamodb@3.1179.0)
       hotscript: 1.0.13
     optionalDependencies:
@@ -8256,7 +8272,7 @@ snapshots:
 
   merge-descriptors@2.0.0: {}
 
-  mermaid@12.4.0:
+  mermaid@12.3.0:
     dependencies:
       '@braintree/sanitize-url': 7.1.2
       '@iconify/utils': 3.1.7
