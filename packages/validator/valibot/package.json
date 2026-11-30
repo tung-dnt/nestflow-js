@@ -1,6 +1,6 @@
 {
   "name": "@nestflow-js/validator-valibot",
-  "version": "0.1.15",
+  "version": "0.2.0",
   "description": "Valibot payload validation for nestflow-js workflow handlers",
   "license": "MIT",
   "repository": {
