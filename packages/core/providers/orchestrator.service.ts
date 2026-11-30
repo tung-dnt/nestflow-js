@@ -1,8 +1,10 @@
 import {
+  durationToMs,
   getRetryKey,
   WORKFLOW_DEFAULT_EVENT,
   WORKFLOW_DEFINITION_KEY,
   WORKFLOW_HANDLER_KEY,
+  type Duration,
   type IBackoffRetryConfig,
   type IWorkflowDefaultRoute,
   type IWorkflowDefinition,
@@ -14,9 +16,12 @@ import {
   type TransitResult,
   type TransitionCompletion,
   type TransitionReceipt,
+  type WorkflowExecution,
 } from '@/core';
 import { EntityBusyException } from '@/exception/entity-busy.exception';
 import { EntityNotFoundException } from '@/exception/entity-not-found.exception';
+import { HandlerTimeoutException } from '@/exception/handler-timeout.exception';
+import { LeaseRenewalUnsupportedException } from '@/exception/lease-renewal-unsupported.exception';
 import { NoMatchingTransitionException } from '@/exception/no-matching-transition.exception';
 import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
 import { UnretriableException } from '@/exception/unretriable.exception';
@@ -139,6 +144,7 @@ export class OrchestratorService implements OnModuleInit {
           instance,
           handlerName: handler.name,
           retryConfig,
+          timeout: handler.timeout,
           defaultHandler,
           entityService,
           logger,
@@ -207,6 +213,29 @@ export class OrchestratorService implements OnModuleInit {
     }
   }
 
+  /** Settle with the handler, or with the abort reason once its timeout, lease loss or cancellation fires. */
+  private async runUntilAborted(
+    run: () => Promise<unknown>,
+    controller: AbortController,
+    timeout: Duration | undefined,
+    event: string,
+  ): Promise<unknown> {
+    const timeoutMs = timeout && durationToMs(timeout);
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(() => controller.abort(new HandlerTimeoutException(event, timeoutMs)), timeoutMs);
+    const { promise: aborted, reject } = Promise.withResolvers<never>();
+    const onAbort = () => reject(controller.signal.reason);
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      return await Promise.race([run(), aborted]);
+    } finally {
+      clearTimeout(timer);
+      controller.signal.removeEventListener('abort', onAbort);
+    }
+  }
+
   private async executeAttempt(
     params: IWorkflowEvent,
     retries: boolean,
@@ -264,13 +293,37 @@ export class OrchestratorService implements OnModuleInit {
           throw new NoMatchingTransitionException(event, state);
         }
 
-        const args = await router.buildParamDecorators(entity, payload, instance, handlerName, eventId);
+        const controller = new AbortController();
+        const execution: WorkflowExecution = {
+          signal: controller.signal,
+          heartbeat: async () => {
+            controller.signal.throwIfAborted();
+            if (!claim.renew) throw new LeaseRenewalUnsupportedException();
+            try {
+              await firstValueFrom(claim.renew(), { defaultValue: undefined });
+              if (entityService.cancellation && (await firstValueFrom(entityService.cancellation.isRequested(urn)))) {
+                throw new WorkflowCancelledException();
+              }
+            } catch (error) {
+              controller.abort(error);
+              throw error;
+            }
+          },
+        };
+        const args = await router.buildParamDecorators(entity, payload, instance, handlerName, eventId, execution);
         let completion: TransitionCompletion;
         let handlerFailure: { cause: unknown } | undefined;
         try {
-          const output: unknown = await handler.apply(instance, args);
+          const output = await this.runUntilAborted(
+            () => handler.apply(instance, args),
+            controller,
+            route.timeout,
+            event,
+          );
           completion = { kind: 'applied', output };
         } catch (cause) {
+          // A cancelled entity takes no failure commit; the claim is released and the delivery dropped.
+          if (cause instanceof WorkflowCancelledException) throw cause;
           const outcome = cause instanceof UnretriableException ? 'unretriable' : canRetry ? 'retry' : 'exhausted';
           logger.warn('Workflow handler failed', {
             urn,

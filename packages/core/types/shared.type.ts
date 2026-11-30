@@ -51,3 +51,11 @@ export type PayloadValidator = (schema: unknown, payload: unknown) => unknown;
  * provided via {@link WorkflowModule.register}.
  */
 export const WORKFLOW_PAYLOAD_VALIDATOR = Symbol('WORKFLOW_PAYLOAD_VALIDATOR');
+
+/** Handed to a handler through `@Execution()`. JavaScript cannot preempt a handler: honour `signal` to stop early. */
+export interface WorkflowExecution {
+  /** Aborts with the timeout, lease-loss or cancellation error; the attempt then fails with that reason. */
+  signal: AbortSignal;
+  /** Renew the claim's lease and check for cancellation. Throws the abort reason once aborted. */
+  heartbeat(): Promise<void>;
+}

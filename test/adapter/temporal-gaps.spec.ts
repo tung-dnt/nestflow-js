@@ -15,6 +15,7 @@ import {
 } from '@/adapter';
 import {
   Entity,
+  Execution,
   OnEvent,
   OrchestratorService,
   RetryStrategy,
@@ -22,12 +23,21 @@ import {
   Workflow,
   WorkflowModule,
   type IWorkflowEvent,
+  type TransitionClaim,
+  type WorkflowExecution,
 } from '@/core';
-import { RedeliveryExhaustedException, RetryExhaustedException, UnknownWorkflowEventException } from '@/exception';
+import {
+  HandlerTimeoutException,
+  RedeliveryExhaustedException,
+  RetryExhaustedException,
+  UnknownWorkflowEventException,
+  WorkflowCancelledException,
+} from '@/exception';
 import type { Provider } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { EventEmitter } from 'node:events';
-import { firstValueFrom, of, type Observable } from 'rxjs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { defer, firstValueFrom, map, of, type Observable } from 'rxjs';
 import { afterEach, describe, expect, test, vi } from 'vite-plus/test';
 import { MockDurableContext, mockWithDurableExecution } from '../e2e/fixtures/mock-durable-context';
 
@@ -259,10 +269,116 @@ describe('(a) broker retry state survives redelivery', () => {
 });
 
 describe('(b) lease renewal and handler timeout', () => {
-  test.todo('a handler that heartbeats keeps its lease past the base TTL');
-  test.todo('a handler that outlives its lease without heartbeat cannot commit (fencing token rejected)');
-  test.todo('@OnEvent({ timeout }) aborts the handler AbortSignal and releases the lease');
-  test.todo('cancellation reaches a running handler through its AbortSignal');
+  /** A store whose claims expire after `leaseMs` unless renewed; an expired claim cannot commit. */
+  class LeasedDocStore extends DocStore {
+    constructor(private readonly leaseMs: number) {
+      super();
+    }
+
+    override claimTransition(urn: string | number, eventId: string): Observable<TransitionClaim<Doc, string>> {
+      return super.claimTransition(urn, eventId).pipe(
+        map((claim) => {
+          if (claim.kind !== 'acquired') return claim;
+          let expiresAt = Date.now() + this.leaseMs;
+          return {
+            ...claim,
+            commit: (state, completion, history) =>
+              defer(() => {
+                if (Date.now() >= expiresAt) throw new Error('Lease expired before commit');
+                return claim.commit(state, completion, history);
+              }),
+            renew: () =>
+              defer(() => {
+                expiresAt = Date.now() + this.leaseMs;
+                return of(undefined);
+              }),
+          };
+        }),
+      );
+    }
+  }
+
+  @Workflow<Doc, string, string>({
+    name: 'IndexWorkflow',
+    entityService: docs,
+    states: { finals: ['indexed'], idles: [], failed: 'failed' },
+    transitions: [
+      { from: ['draft'], to: 'indexed', event: 'doc.index' },
+      { from: ['draft'], to: 'indexed', event: 'doc.stall' },
+    ],
+  })
+  class IndexWorkflow {
+    heartbeats = true;
+    sawAbort?: unknown;
+
+    @OnEvent('doc.index')
+    async index(@Execution() execution: WorkflowExecution) {
+      for (let chunk = 0; chunk < 4; chunk++) {
+        await sleep(20);
+        if (this.heartbeats) await execution.heartbeat();
+      }
+    }
+
+    @OnEvent('doc.stall', { timeout: { seconds: 0.05 } })
+    @WithRetry({ handler: 'stall', maxAttempts: 2, strategy: RetryStrategy.FIXED, initialDelay: 1 })
+    async stall(@Execution() { signal }: WorkflowExecution) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      signal.addEventListener('abort', () => resolve(), { once: true });
+      await promise;
+      this.sawAbort = signal.reason;
+    }
+  }
+
+  test('a handler that heartbeats keeps its lease past the base TTL', async () => {
+    const { orchestrator, store } = await boot([IndexWorkflow], new LeasedDocStore(50));
+    await firstValueFrom(store.create());
+    await expect(firstValueFrom(orchestrator.transit(docEvent('doc.index')))).resolves.toMatchObject({
+      status: 'final',
+      state: 'indexed',
+    });
+  });
+
+  test('a handler that outlives its lease without heartbeat cannot commit', async () => {
+    const { app, orchestrator, store } = await boot([IndexWorkflow], new LeasedDocStore(50));
+    app.get(IndexWorkflow).heartbeats = false;
+    await firstValueFrom(store.create());
+    await expect(firstValueFrom(orchestrator.transit(docEvent('doc.index')))).rejects.toThrow('Lease expired');
+    expect((await firstValueFrom(store.load('doc-1')))?.state).toBe('draft');
+  });
+
+  test('@OnEvent({ timeout }) aborts the handler signal, fails the attempt and releases the claim', async () => {
+    const { app, orchestrator, store } = await boot([IndexWorkflow]);
+    await firstValueFrom(store.create());
+    await expect(firstValueFrom(orchestrator.transitAttempt(docEvent('doc.stall')))).resolves.toEqual({
+      status: 'retry',
+      delayMs: 1,
+    });
+    expect(app.get(IndexWorkflow).sawAbort).toBeInstanceOf(HandlerTimeoutException);
+    await expect(firstValueFrom(store.claimTransition('doc-1', 'probe'))).resolves.toMatchObject({ kind: 'acquired' });
+  });
+
+  test('cancellation reaches a running handler through heartbeat and its signal', async () => {
+    const { orchestrator, store } = await boot([IndexWorkflow]);
+    await firstValueFrom(store.create());
+    const running = firstValueFrom(orchestrator.transit(docEvent('doc.index')));
+    await sleep(10);
+    await firstValueFrom(orchestrator.requestCancellation('doc.index', 'doc-1'));
+    await expect(running).rejects.toBeInstanceOf(WorkflowCancelledException);
+    expect((await firstValueFrom(store.load('doc-1')))?.state).toBe('draft');
+  });
+
+  test('heartbeat without a renewable claim says so instead of silently skipping renewal', async () => {
+    class FixedLeaseStore extends DocStore {
+      override claimTransition(urn: string | number, eventId: string): Observable<TransitionClaim<Doc, string>> {
+        return super
+          .claimTransition(urn, eventId)
+          .pipe(map((claim) => (claim.kind === 'acquired' ? { ...claim, renew: undefined } : claim)));
+      }
+    }
+    const { orchestrator, store } = await boot([IndexWorkflow], new FixedLeaseStore());
+    await firstValueFrom(store.create());
+    await expect(firstValueFrom(orchestrator.transit(docEvent('doc.index')))).rejects.toThrow('renew()');
+  });
 });
 
 describe('(c) idle timeouts drive transitions', () => {

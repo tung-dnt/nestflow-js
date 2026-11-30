@@ -34,6 +34,8 @@ export type TransitionClaim<T, State> =
         history?: WorkflowHistoryEntry,
       ): Observable<TransitionReceipt<T>>;
       release(): Observable<void>;
+      /** Extend the claim's lease. Error if another worker took over; a renewed claim still commits under fencing. */
+      renew?(): Observable<void>;
     };
 
 /** Persistence for entities and atomic receipts. Operations are cold and emit once, including `undefined` for void. */

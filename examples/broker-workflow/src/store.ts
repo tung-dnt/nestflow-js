@@ -155,7 +155,7 @@ export class PostgresOrderStore implements IWorkflowEntity<Order, OrderState>, O
           return { kind: 'completed', receipt };
         }
 
-        // shortcut: hold a transaction through the handler, use renewable leases for long-running handlers.
+        // shortcut: hold a transaction through the handler (the row lock never expires), use a lease row when handlers are long.
         return {
           kind: 'acquired',
           entity: parseOrder(row),
@@ -184,6 +184,11 @@ export class PostgresOrderStore implements IWorkflowEntity<Order, OrderState>, O
             });
           },
           release: () => defer(release),
+          // The row lock lasts as long as the transaction, so renewal only checks the claim is still open.
+          renew: () =>
+            defer(async () => {
+              if (closed) throw new Error('Order transition claim is closed');
+            }),
         };
       } catch (error) {
         if (!closed) client.release(true);

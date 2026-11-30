@@ -1,5 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
-import type { Duration, ITransitionEvent, IWorkflowDefinition, IWorkflowEntity, PayloadValidator } from '../types';
+import type {
+  Duration,
+  ITransitionEvent,
+  IWorkflowDefinition,
+  IWorkflowEntity,
+  PayloadValidator,
+  WorkflowExecution,
+} from '../types';
 
 /**
  * Transition-matching and entity-validation logic for a single workflow event.
@@ -98,7 +105,7 @@ export class RouterService<T, Event, State> {
   }
 
   /**
-   * Resolve `@Entity()`, `@Payload()`, and `@EventId()` parameter decorators into an ordered
+   * Resolve `@Entity()`, `@Payload()`, `@EventId()` and `@Execution()` parameter decorators into an ordered
    * argument array for the handler method. Falls back to the legacy
    * `{ entity, payload }` shape when no decorator metadata is present.
    */
@@ -108,6 +115,7 @@ export class RouterService<T, Event, State> {
     target: object,
     propertyKey: string | symbol,
     eventId: string,
+    execution: WorkflowExecution,
   ) {
     // Metadata is stored on the prototype when decorators are applied
     const prototype = target.constructor?.prototype || target;
@@ -121,6 +129,7 @@ export class RouterService<T, Event, State> {
         if (meta.type === 'entity') args[meta.index] = entity;
         else if (meta.type === 'payload') args[meta.index] = await this.validatePayload(meta.dto, payload);
         else if (meta.type === 'eventId') args[meta.index] = eventId;
+        else if (meta.type === 'execution') args[meta.index] = execution;
         else args[meta.index] = undefined;
       }
     } else {

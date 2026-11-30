@@ -55,3 +55,18 @@ export function EventId(): ParameterDecorator {
     Reflect.defineMetadata('workflow:params', existing, target, propertyKey);
   };
 }
+
+/**
+ * Inject the attempt's {@link WorkflowExecution}: an `AbortSignal` that fires on timeout, lost lease or
+ * cancellation, and `heartbeat()`, which renews the claim's lease and checks for cancellation.
+ */
+export function Execution(): ParameterDecorator {
+  return (target: object, propertyKey?: string | symbol, parameterIndex?: number) => {
+    if (!propertyKey || parameterIndex === undefined)
+      throw new Error('Execution decorator can only be used on method parameters');
+    const existing: Array<{ index: number; type: string }> =
+      Reflect.getOwnMetadata('workflow:params', target, propertyKey) || [];
+    existing.push({ index: parameterIndex, type: 'execution' });
+    Reflect.defineMetadata('workflow:params', existing, target, propertyKey);
+  };
+}

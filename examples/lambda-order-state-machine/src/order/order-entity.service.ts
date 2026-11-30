@@ -13,7 +13,7 @@ import { type Order, OrderEntity, OrderState, OrderTable } from '../dynamodb/ord
 const tableName = OrderTable.getName();
 const orderParser = OrderEntity.build(EntityParser);
 const receiptPrefix = 'transition#';
-// shortcut: fixed lease without renewal, add renewal if handlers cannot finish within it.
+// Handlers that can run longer than this call `heartbeat()` from `@Execution()` to renew the lease.
 const leaseMs = 60_000;
 const orderAvailable = 'attribute_exists(#status) AND (attribute_not_exists(leaseExpiresAt) OR leaseExpiresAt <= :now)';
 const statusAttribute = { '#status': 'status' };
@@ -117,7 +117,7 @@ export class OrderEntityService implements IWorkflowEntity<Order, OrderState> {
 
       const owner = randomUUID();
       const now = Date.now();
-      const expiresAt = now + leaseMs;
+      let expiresAt = now + leaseMs;
       try {
         await DocumentClient.send(
           new UpdateCommand({
@@ -223,6 +223,21 @@ export class OrderEntityService implements IWorkflowEntity<Order, OrderState> {
               });
             },
             release: () => defer(release),
+            renew: () =>
+              defer(async () => {
+                const renewedAt = Date.now();
+                const next = renewedAt + leaseMs;
+                await DocumentClient.send(
+                  new UpdateCommand({
+                    TableName: tableName,
+                    Key: key,
+                    UpdateExpression: 'SET leaseExpiresAt = :next',
+                    ConditionExpression: 'leaseOwner = :owner AND leaseExpiresAt > :now',
+                    ExpressionAttributeValues: { ':owner': owner, ':next': next, ':now': renewedAt },
+                  }),
+                );
+                expiresAt = next;
+              }),
           };
         }
       } catch (cause) {

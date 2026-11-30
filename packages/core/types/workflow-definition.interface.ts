@@ -86,6 +86,7 @@ export interface IWorkflowDefaultRoute {
   defaultHandler?: TDefaultHandler<unknown>;
   entityService: IWorkflowEntity;
   retryConfig?: IBackoffRetryConfig;
+  timeout?: Duration;
   logger: Logger;
   /** The orchestrator of the registration that provides the workflow; it holds that registration's payload validator, telemetry and history. */
   owner: OrchestratorService;
@@ -103,6 +104,8 @@ export interface IWorkflowHandler {
   name: string;
   /** Reference to the method itself. */
   handler: (...payload: any[]) => Promise<any>;
+  /** Abort the handler's signal and fail the attempt after this long. */
+  timeout?: Duration;
 }
 
 /**

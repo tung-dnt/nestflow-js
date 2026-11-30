@@ -99,6 +99,14 @@ export abstract class InMemoryWorkflowEntity<
           if (row.owner === owner) row.owner = undefined;
           return of(undefined);
         }),
+      // The claim holds no expiring lease, so renewal only confirms it is still the owner.
+      renew: () =>
+        defer(() => {
+          if (row.owner !== owner || this.rows.get(urn) !== row) {
+            throw new Error(`Transition claim no longer owns entity ${urn}`);
+          }
+          return of(undefined);
+        }),
     };
   }
 
