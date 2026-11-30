@@ -1,3 +1,33 @@
+## v0.3.0
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.2.0...v0.3.0)
+
+### 🩹 Fixes
+
+- ⚠️  Harden the engine and adapters after the repository audit ([86f287f](https://github.com/tung-dnt/nestflow-js/commit/86f287f))
+
+### 📖 Documentation
+
+- Split the upgrade notes into 0.3 and 0.2 [skip-mem] ([3ff8283](https://github.com/tung-dnt/nestflow-js/commit/3ff8283))
+
+### 📦 Build
+
+- ⚠️  Drop the Zod, Valibot and ArkType validator packages and dead manifest fields ([5184356](https://github.com/tung-dnt/nestflow-js/commit/5184356))
+
+### 🤖 CI
+
+- Run on fork pull requests and test the oldest supported Node ([3563b44](https://github.com/tung-dnt/nestflow-js/commit/3563b44))
+- **release:** Pin changelogen and publish before pushing the tag ([4151fd7](https://github.com/tung-dnt/nestflow-js/commit/4151fd7))
+
+#### ⚠️ Breaking Changes
+
+- ⚠️  Harden the engine and adapters after the repository audit ([86f287f](https://github.com/tung-dnt/nestflow-js/commit/86f287f))
+- ⚠️  Drop the Zod, Valibot and ArkType validator packages and dead manifest fields ([5184356](https://github.com/tung-dnt/nestflow-js/commit/5184356))
+
+### ❤️ Contributors
+
+- Tung-dnt <tungdnt779901@gmail.com>
+
 ## v0.2.0
 
 [compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.1.15...v0.2.0)
