@@ -189,7 +189,7 @@ export function Adapters() {
 
   return (
     <Section>
-      <SectionHeading title="One workflow class. Five places to run it.">
+      <SectionHeading title="One workflow class. Run everywhere.">
         The engine returns a result and stops there. An adapter decides what that result means on your
         infrastructure, so the workflow never learns where it lives.
       </SectionHeading>
