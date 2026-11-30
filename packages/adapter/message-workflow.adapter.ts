@@ -88,6 +88,10 @@ function parseMessage(raw: unknown): IWorkflowEvent<unknown> {
   if (typeof redelivery !== 'number' || !Number.isSafeInteger(redelivery) || redelivery < 0) {
     throw new InvalidWorkflowMessageError('A workflow redelivery count must be a non-negative integer');
   }
+  const timeoutOf = Object.hasOwn(raw, 'timeoutOf') ? raw.timeoutOf : undefined;
+  if (timeoutOf !== undefined && typeof timeoutOf !== 'string' && typeof timeoutOf !== 'number') {
+    throw new InvalidWorkflowMessageError('A workflow timeoutOf state must be a string or number');
+  }
   return {
     event,
     eventId,
@@ -95,6 +99,7 @@ function parseMessage(raw: unknown): IWorkflowEvent<unknown> {
     payload: Object.hasOwn(raw, 'payload') ? raw.payload : undefined,
     attempt,
     ...(redelivery > 0 && { redelivery }),
+    ...(timeoutOf !== undefined && { timeoutOf }),
   };
 }
 

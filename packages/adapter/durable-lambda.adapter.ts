@@ -169,14 +169,21 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
     ctx: IDurableContext,
   ): Promise<IWorkflowEvent> {
     const { state } = result;
-    const raw = await ctx.waitForCallback<string>(
-      name,
-      async (callbackId: string) => {
-        ctx.logger.info(`Waiting for an external event at ${kind} state ${state}`, { callbackId });
-        await this.options.onCallback?.({ urn: event.urn, state, callbackId, kind });
-      },
-      { timeout: result.timeout ?? DEFAULT_CALLBACK_TIMEOUT },
-    );
+    let raw: string;
+    try {
+      raw = await ctx.waitForCallback<string>(
+        name,
+        async (callbackId: string) => {
+          ctx.logger.info(`Waiting for an external event at ${kind} state ${state}`, { callbackId });
+          await this.options.onCallback?.({ urn: event.urn, state, callbackId, kind });
+        },
+        { timeout: result.timeout ?? DEFAULT_CALLBACK_TIMEOUT },
+      );
+    } catch (error) {
+      const timeoutEvent = result.status === 'idle' ? result.timeoutEvent : undefined;
+      if (timeoutEvent && isCallbackTimeout(error)) return timeoutEvent;
+      throw error;
+    }
     return {
       ...parseCallbackResult(raw),
       urn: event.urn,
@@ -184,6 +191,16 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
       attempt: 0,
     };
   }
+}
+
+/** The SDK raises `CallbackTimeoutError`, possibly wrapped by its child-context error, when a wait times out. */
+function isCallbackTimeout(error: unknown): boolean {
+  for (let node = error, depth = 0; node instanceof Error && depth < 5; node = node.cause, depth++) {
+    if (node.name === 'CallbackTimeoutError' || ('errorType' in node && node.errorType === 'CallbackTimeoutError')) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

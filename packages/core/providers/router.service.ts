@@ -104,6 +104,16 @@ export class RouterService<T, Event, State> {
     return undefined;
   }
 
+  /** Return the event an idle state delivers when its wait times out, or `undefined` if none configured. */
+  getIdleTimeoutEvent(state: string | number): Event | undefined {
+    for (const entry of this.workflowDefinition.states.idles) {
+      if (typeof entry === 'object' && entry !== null && 'state' in entry) {
+        if ((entry.state as string | number) === state) return entry.onTimeout;
+      }
+    }
+    return undefined;
+  }
+
   /**
    * Resolve `@Entity()`, `@Payload()`, `@EventId()` and `@Execution()` parameter decorators into an ordered
    * argument array for the handler method. Falls back to the legacy

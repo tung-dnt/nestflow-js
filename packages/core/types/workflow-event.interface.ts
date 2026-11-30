@@ -28,4 +28,6 @@ export interface IWorkflowEvent<T = any> {
   attempt: number;
   /** Times a broker adapter deferred this event because the entity was busy, missing or in another state. */
   redelivery?: number;
+  /** Set on a synthesized timeout event: the idle state it expires. An entity that has left it ignores the event. */
+  timeoutOf?: string | number;
 }

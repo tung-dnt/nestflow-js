@@ -14,8 +14,9 @@ import type { Logger } from '@nestjs/common';
 /**
  * An idle state entry — either a bare state value or a state with a per-state
  * callback timeout that overrides {@link IWorkflowDefinition.defaultCallbackTimeout}.
+ * `onTimeout` names the event delivered when the wait times out; a transition must accept it from `state`.
  */
-export type IdleStateEntry<State> = State | { state: State; timeout?: Duration };
+export type IdleStateEntry<State, Event = string> = State | { state: State; timeout?: Duration; onTimeout?: Event };
 
 /**
  * Complete definition of a workflow, passed to the {@link Workflow} class decorator.
@@ -48,7 +49,7 @@ export interface IWorkflowDefinition<T, Event, State> {
     /** Terminal states — reaching one ends the workflow. */
     finals: State[];
     /** Idle states — the workflow pauses and waits for an external callback. */
-    idles: IdleStateEntry<State>[];
+    idles: IdleStateEntry<State, Event>[];
     /** The state to transition to when a handler throws an error. */
     failed: State;
   };

@@ -1,4 +1,5 @@
-import type { IWorkflowEvent } from '@/core';
+import { durationToMs, type IWorkflowEvent } from '@/core';
+import { StaleTimeoutException } from '@/exception/stale-timeout.exception';
 import { RedeliveryExhaustedException } from '@/exception/redelivery-exhausted.exception';
 import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
 import { UnknownWorkflowEventException } from '@/exception/unknown-workflow-event.exception';
@@ -25,6 +26,7 @@ export function isPermanentDeliveryError(error: unknown): boolean {
  * Run the consumer, then hand off its next message, so the broker acknowledges only after
  * the handoff. A crash in between redelivers the message, which replays the receipt and
  * publishes the same continuation event ID again, or repeats at most one retry attempt.
+ * An idle result with a timeout event schedules it after the idle timeout; a duplicate replays its receipt.
  */
 export async function deliverWorkflowMessage(
   consume: WorkflowConsumer,
@@ -36,10 +38,13 @@ export async function deliverWorkflowMessage(
   try {
     result = await consume(raw);
   } catch (error) {
-    // A cancelled entity accepts no further work, so redelivery cannot help.
-    if (error instanceof WorkflowCancelledException) return;
+    // A cancelled entity, or one that left the state a timeout expires, accepts no such work, so redelivery cannot help.
+    if (error instanceof WorkflowCancelledException || error instanceof StaleTimeoutException) return;
     throw error;
   }
   if (result.status === 'continued') await publish(result.nextEvent);
   if (result.status === 'retry') await publishDelayed(result.nextEvent, result.delayMs);
+  if (result.status === 'idle' && result.timeoutEvent && result.timeout) {
+    await publishDelayed(result.timeoutEvent, durationToMs(result.timeout));
+  }
 }

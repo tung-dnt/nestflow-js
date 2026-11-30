@@ -6,7 +6,10 @@ import type { IDurableContext, WithDurableExecution } from '@/adapter';
  */
 export class MockDurableContext implements IDurableContext {
   private steps = new Map<string, any>();
-  private callbacks = new Map<string, { resolve: (value: any) => void; promise: Promise<any> }>();
+  private callbacks = new Map<
+    string,
+    { resolve: (value: any) => void; reject: (error: unknown) => void; promise: Promise<any> }
+  >();
   private callbackWaiters = new Map<string, () => void>();
   readonly logger = {
     info: (_msg: string, _data?: any) => {},
@@ -27,11 +30,8 @@ export class MockDurableContext implements IDurableContext {
     _options?: { timeout?: { hours?: number; minutes?: number; seconds?: number } },
   ): Promise<T> {
     const callbackId = `callback:${name}`;
-    let resolve: (value: any) => void;
-    const promise = new Promise<T>((r) => {
-      resolve = r;
-    });
-    this.callbacks.set(callbackId, { resolve: resolve!, promise });
+    const { promise, resolve, reject } = Promise.withResolvers<T>();
+    this.callbacks.set(callbackId, { resolve, reject, promise });
 
     // Notify anyone waiting for this callback to be registered
     const waiter = this.callbackWaiters.get(name);
@@ -64,6 +64,17 @@ export class MockDurableContext implements IDurableContext {
     const entry = this.callbacks.get(callbackId);
     if (!entry) throw new Error(`No callback registered for: ${callbackId}`);
     entry.resolve(payload);
+  }
+
+  /** Time out a registered wait the way the SDK does, with a `CallbackTimeoutError`. */
+  timeoutCallback(name: string): void {
+    const entry = this.callbacks.get(`callback:${name}`);
+    if (!entry) throw new Error(`No callback registered for: callback:${name}`);
+    const error = Object.assign(new Error('Callback timed out'), {
+      name: 'CallbackTimeoutError',
+      errorType: 'CallbackTimeoutError',
+    });
+    entry.reject(error);
   }
 
   getCompletedSteps(): string[] {

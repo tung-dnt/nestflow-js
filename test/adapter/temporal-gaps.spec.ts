@@ -382,11 +382,124 @@ describe('(b) lease renewal and handler timeout', () => {
 });
 
 describe('(c) idle timeouts drive transitions', () => {
-  test.todo('Durable: waitForCallback timeout becomes a synthesized timeout event, not an SDK error');
-  test.todo('Durable: the synthesized timeout eventId is deterministic across replays');
-  test.todo('broker: committing an idle state schedules the timeout event through publishDelayed');
-  test.todo('broker: a due deadline delivers exactly one timeout event even if the scheduler fires twice');
-  test.todo('a real event that arrives before the deadline wins and the late timeout is a no-op');
+  @Workflow<Doc, string, string>({
+    name: 'ApprovalWorkflow',
+    entityService: docs,
+    states: {
+      finals: ['approved', 'expired'],
+      idles: [{ state: 'review', timeout: { hours: 48 }, onTimeout: 'doc.expire' }],
+      failed: 'failed',
+    },
+    transitions: [
+      { from: ['draft'], to: 'review', event: 'doc.request' },
+      { from: ['review'], to: 'approved', event: 'doc.approve' },
+      { from: ['review'], to: 'expired', event: 'doc.expire' },
+    ],
+  })
+  class ApprovalWorkflow {
+    expiries = 0;
+
+    @OnEvent('doc.request')
+    async request() {}
+
+    @OnEvent('doc.approve')
+    async approve() {}
+
+    @OnEvent('doc.expire')
+    async expire() {
+      this.expiries++;
+    }
+  }
+
+  const wait = 'idle:review:0';
+
+  async function runDurable(onWait: (ctx: MockDurableContext) => void) {
+    const { app, store } = await boot([ApprovalWorkflow]);
+    await firstValueFrom(store.create());
+    const ctx = new MockDurableContext();
+    const running = DurableLambdaEventHandler(app, mockWithDurableExecution)(
+      { urn: 'doc-1', eventId: 'start-1', initialEvent: 'doc.request' },
+      ctx,
+    );
+    await ctx.waitUntilCallbackRegistered(wait);
+    onWait(ctx);
+    return { result: await running, ctx, workflow: app.get(ApprovalWorkflow) };
+  }
+
+  test('Durable: a callback timeout delivers the onTimeout event instead of failing the execution', async () => {
+    const { result, workflow } = await runDurable((ctx) => ctx.timeoutCallback(wait));
+    expect(result).toEqual({ urn: 'doc-1', status: 'completed', state: 'expired' });
+    expect(workflow.expiries).toBe(1);
+  });
+
+  test('Durable: the timeout eventId is checkpointed and identical across executions of the same event', async () => {
+    const runs = await Promise.all([1, 2].map(() => runDurable((ctx) => ctx.timeoutCallback(wait))));
+    const [first, second] = runs.map(({ ctx }) => ctx.getStepResult('transit:doc.request:0:0').timeoutEvent);
+    expect(first).toEqual({
+      event: 'doc.expire',
+      urn: 'doc-1',
+      eventId: expect.any(String),
+      attempt: 0,
+      timeoutOf: 'review',
+    });
+    expect(second).toEqual(first);
+  });
+
+  test('a definition whose onTimeout event no transition accepts fails at startup', async () => {
+    @Workflow<Doc, string, string>({
+      name: 'BrokenApproval',
+      entityService: docs,
+      states: {
+        finals: ['approved'],
+        idles: [{ state: 'review', timeout: { hours: 1 }, onTimeout: 'doc.approve' }],
+        failed: 'failed',
+      },
+      transitions: [{ from: ['draft'], to: 'review', event: 'doc.request' }],
+    })
+    class BrokenApproval {
+      @OnEvent('doc.request')
+      async request() {}
+    }
+    await expect(boot([BrokenApproval])).rejects.toThrow('No transition accepts timeout event doc.approve');
+  });
+
+  async function brokerAtReview() {
+    const { app, orchestrator, store } = await boot([ApprovalWorkflow]);
+    await firstValueFrom(store.create());
+    const { consumeOne, publishDelayed, channel } = rabbit(docEvent('doc.request'), consumeWith(orchestrator));
+    await consumeOne();
+    expect(channel.ack).toHaveBeenCalledOnce();
+    const [[timeoutEvent, delayMs]] = publishDelayed.mock.calls as unknown as [[IWorkflowEvent, number]];
+    return { orchestrator, store, timeoutEvent, delayMs, workflow: app.get(ApprovalWorkflow) };
+  }
+
+  test('broker: committing an idle state schedules the timeout event through publishDelayed', async () => {
+    const { timeoutEvent, delayMs } = await brokerAtReview();
+    expect(delayMs).toBe(48 * 3_600_000);
+    expect(timeoutEvent).toMatchObject({ event: 'doc.expire', urn: 'doc-1', timeoutOf: 'review' });
+  });
+
+  test('broker: a timeout delivered twice expires the entity once', async () => {
+    const { orchestrator, store, timeoutEvent, workflow } = await brokerAtReview();
+    for (let delivery = 0; delivery < 2; delivery++) {
+      const { channel, consumeOne } = rabbit(timeoutEvent, consumeWith(orchestrator));
+      await consumeOne();
+      expect(channel.ack).toHaveBeenCalledOnce();
+    }
+    expect(workflow.expiries).toBe(1);
+    expect((await firstValueFrom(store.load('doc-1')))?.state).toBe('expired');
+  });
+
+  test('a real event before the deadline wins and the late timeout is acknowledged and dropped', async () => {
+    const { orchestrator, store, timeoutEvent, workflow } = await brokerAtReview();
+    await firstValueFrom(orchestrator.transit(docEvent('doc.approve')));
+    const { channel, consumeOne, publishDelayed } = rabbit(timeoutEvent, consumeWith(orchestrator));
+    await expect(consumeOne()).resolves.toBe(true);
+    expect(channel.ack).toHaveBeenCalledOnce();
+    expect(publishDelayed).not.toHaveBeenCalled();
+    expect(workflow.expiries).toBe(0);
+    expect((await firstValueFrom(store.load('doc-1')))?.state).toBe('approved');
+  });
 });
 
 describe('(d) Durable callbackId is routable', () => {

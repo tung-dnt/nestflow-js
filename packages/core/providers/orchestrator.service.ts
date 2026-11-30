@@ -22,6 +22,7 @@ import { EntityBusyException } from '@/exception/entity-busy.exception';
 import { EntityNotFoundException } from '@/exception/entity-not-found.exception';
 import { HandlerTimeoutException } from '@/exception/handler-timeout.exception';
 import { LeaseRenewalUnsupportedException } from '@/exception/lease-renewal-unsupported.exception';
+import { StaleTimeoutException } from '@/exception/stale-timeout.exception';
 import { NoMatchingTransitionException } from '@/exception/no-matching-transition.exception';
 import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
 import { UnretriableException } from '@/exception/unretriable.exception';
@@ -103,6 +104,27 @@ export class OrchestratorService implements OnModuleInit {
           if (!events.has(event)) {
             throw new Error(`No handler registered for event: ${event} in workflow: ${workflowDefinition.name}`);
           }
+        }
+      }
+      for (const entry of workflowDefinition.states.idles) {
+        if (typeof entry !== 'object' || entry === null || !('onTimeout' in entry) || entry.onTimeout === undefined) {
+          continue;
+        }
+        const { state, onTimeout } = entry;
+        const accepted = workflowDefinition.transitions.some(
+          (transition) =>
+            (Array.isArray(transition.from) ? transition.from : [transition.from]).includes(state) &&
+            (Array.isArray(transition.event) ? transition.event : [transition.event]).includes(onTimeout),
+        );
+        if (!accepted) {
+          throw new Error(
+            `No transition accepts timeout event ${onTimeout} from idle state ${state} in workflow: ${workflowDefinition.name}`,
+          );
+        }
+        if (!(entry.timeout ?? workflowDefinition.defaultCallbackTimeout)) {
+          throw new Error(
+            `Idle state ${state} sets onTimeout without a timeout or defaultCallbackTimeout in workflow: ${workflowDefinition.name}`,
+          );
         }
       }
       if (!handlerStore?.length) continue;
@@ -280,14 +302,15 @@ export class OrchestratorService implements OnModuleInit {
       let failure: { cause: unknown } | undefined;
       try {
         const state = entityService.status(entity);
+        // shortcut: a timeout is stale only once the entity leaves its state; re-entering the same idle state before
+        // an old deadline lets that deadline expire the new visit. Give each visit its own state when that matters.
+        if (params.timeoutOf !== undefined && params.timeoutOf !== state) {
+          throw new StaleTimeoutException(event, params.timeoutOf);
+        }
         const { transition, hasEventStateMatch } = router.findValidTransition(entity, payload);
         if (!transition) {
           if (hasEventStateMatch && router.isInIdleStatus(entity)) {
-            return {
-              status: 'idle',
-              state,
-              timeout: router.getIdleTimeout(state) ?? definition.defaultCallbackTimeout,
-            };
+            return this.idleResult(router, definition, urn, eventId, state);
           }
           await defaultHandler?.call(instance, entity, event, payload);
           throw new NoMatchingTransitionException(event, state);
@@ -427,14 +450,8 @@ export class OrchestratorService implements OnModuleInit {
     if (entityService.cancellation && (await firstValueFrom(entityService.cancellation.isRequested(urn)))) {
       throw new WorkflowCancelledException();
     }
-    if (router.isInIdleStatus(entity)) {
-      return {
-        status: 'idle',
-        state,
-        timeout: router.getIdleTimeout(state) ?? definition.defaultCallbackTimeout,
-        ...output,
-      };
-    }
+    if (router.isInIdleStatus(entity))
+      return { ...this.idleResult(router, definition, urn, eventId, state), ...output };
 
     const { transition: nextTransition } = router.findValidTransition(entity, completion.output, {
       skipEventCheck: true,
@@ -454,6 +471,28 @@ export class OrchestratorService implements OnModuleInit {
         payload: completion.output,
         attempt: 0,
       },
+    };
+  }
+
+  /** An idle result; a state with `onTimeout` also carries the timeout event, whose ID is derived and so replay-stable. */
+  private idleResult(
+    router: RouterService<unknown, string, string | number>,
+    definition: IWorkflowDefaultRoute['definition'],
+    urn: string | number,
+    eventId: string,
+    state: string | number,
+  ): Extract<TransitResult, { status: 'idle' }> {
+    const timeout = router.getIdleTimeout(state) ?? definition.defaultCallbackTimeout;
+    const onTimeout = router.getIdleTimeoutEvent(state);
+    if (onTimeout === undefined) return { status: 'idle', state, timeout };
+    const timeoutEventId = createHash('sha256')
+      .update(JSON.stringify(['nestflow:timeout', eventId, state]))
+      .digest('hex');
+    return {
+      status: 'idle',
+      state,
+      timeout,
+      timeoutEvent: { event: onTimeout, urn, eventId: timeoutEventId, attempt: 0, timeoutOf: state },
     };
   }
 }

@@ -21,7 +21,14 @@ import type { WorkflowHistoryEntry } from './workflow-history.interface';
  */
 export type TransitResult = (
   | { status: 'final'; state: string | number; output?: unknown }
-  | { status: 'idle'; state: string | number; timeout?: Duration; output?: unknown }
+  | {
+      status: 'idle';
+      state: string | number;
+      timeout?: Duration;
+      output?: unknown;
+      /** Deliver this when `timeout` passes without another event; set when the idle state declares `onTimeout`. */
+      timeoutEvent?: IWorkflowEvent;
+    }
   | { status: 'continued'; nextEvent: IWorkflowEvent }
   | { status: 'no_transition'; state: string | number; timeout?: Duration; output?: unknown }
 ) & { history?: WorkflowHistoryEntry };
