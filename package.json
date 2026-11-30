@@ -60,6 +60,7 @@
     "@types/node": "22.20.7",
     "@vitest/coverage-v8": "5.1.1",
     "arktype": "^2.2.10",
+    "changelogen": "^0.6.2",
     "joi": "^18.3.2",
     "reflect-metadata": "^0.2.2",
     "typescript": "5.9.3",

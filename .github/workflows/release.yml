@@ -75,10 +75,10 @@ jobs:
 
           if [ -n "$VERSION_TYPE" ]; then
             echo "📌 Manual dispatch: bumping $VERSION_TYPE"
-            npx changelogen@latest --bump --"$VERSION_TYPE" --no-tag --no-commit
+            pnpm exec changelogen --bump --"$VERSION_TYPE" --no-tag --no-commit
           else
             echo "🤖 Auto-detecting version bump from conventional commits..."
-            npx changelogen@latest --bump --no-tag --no-commit
+            pnpm exec changelogen --bump --no-tag --no-commit
           fi
 
           # Read the new version from package.json
@@ -89,7 +89,7 @@ jobs:
           echo "version_number=${NEW_VERSION#v}" >> $GITHUB_OUTPUT
 
           # Capture changelog content for GitHub Release body
-          CHANGELOG_CONTENT=$(npx changelogen@latest --no-bump)
+          CHANGELOG_CONTENT=$(pnpm exec changelogen --no-bump)
           echo "content<<EOF" >> $GITHUB_OUTPUT
           echo "$CHANGELOG_CONTENT" >> $GITHUB_OUTPUT
           echo "EOF" >> $GITHUB_OUTPUT
@@ -103,17 +103,19 @@ jobs:
           git commit -m "chore: bump version to ${{ steps.version.outputs.new_version }}"
           git tag ${{ steps.version.outputs.new_version }}
 
-      - name: 🚀 Push changes
-        run: |
-          git push origin main
-          git push origin ${{ steps.version.outputs.new_version }}
-
       - name: 📤 Publish to NPM
         run: |
           npm publish --access public
           pnpm --filter '@nestflow-js/validator-*' publish --access public --no-git-checks
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: true
+
+      # Push only after publishing, so a failed publish leaves no tag that blocks the next run.
+      - name: 🚀 Push changes
+        run: |
+          git push origin main
+          git push origin ${{ steps.version.outputs.new_version }}
 
       - name: 🎉 Create GitHub Release
         uses: softprops/action-gh-release@v2
