@@ -6,10 +6,14 @@ import { closeApp, consume } from './app.js';
 
 const topicName = process.env.PUBSUB_TOPIC;
 const subscription = process.env.PUBSUB_SUBSCRIPTION;
-if (!topicName || !subscription) throw new Error('Set PUBSUB_TOPIC and the full PUBSUB_SUBSCRIPTION name');
+const deadLetterTopicName = process.env.PUBSUB_DEAD_LETTER_TOPIC;
+if (!topicName || !subscription || !deadLetterTopicName) {
+  throw new Error('Set PUBSUB_TOPIC, the full PUBSUB_SUBSCRIPTION name and PUBSUB_DEAD_LETTER_TOPIC');
+}
 
 const pubsub = new PubSub();
 const topic = pubsub.topic(topicName, { gaxOpts: { timeout: 5_000, retry: null } });
+const deadLetterTopic = pubsub.topic(deadLetterTopicName, { gaxOpts: { timeout: 5_000, retry: null } });
 const { consumePush } = createGcpPubSubAdapter({
   topic,
   subscription,
@@ -18,6 +22,10 @@ const { consumePush } = createGcpPubSubAdapter({
   publishDelayed: async (event, delayMs) => {
     await setTimeout(delayMs);
     await topic.publishMessage({ data: Buffer.from(JSON.stringify(event)) });
+  },
+  deadLetter: async (envelope, error) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    await deadLetterTopic.publishMessage({ data: Buffer.from(JSON.stringify(envelope)), attributes: { reason } });
   },
 });
 const decoder = new TextDecoder('utf-8', { fatal: true });

@@ -9,7 +9,7 @@ Keep the `@Workflow` definition and event handlers independent of the host. Choo
 | --- | --- | --- |
 | Single Node service | `runInProcess` | The current process follows automatic transitions. The caller resumes a paused workflow. |
 | Server or container with RabbitMQ | `createRabbitMQAdapter` | A worker consumes one event and publishes the next one. |
-| AWS Durable Lambda | `DurableLambdaEventHandler` | AWS checkpoints attempts and waits for callbacks. |
+| AWS Durable Lambda | `createDurableLambdaHandler` | AWS checkpoints attempts and waits for callbacks. |
 | Azure Functions with Service Bus | `createAzureServiceBusAdapter` | A queue-triggered function processes an event and publishes the next one. |
 | Google Cloud Run with Pub/Sub | `createGcpPubSubAdapter` | Pub/Sub pushes an event to a private service. The service publishes the next one. |
 
@@ -26,7 +26,7 @@ Choose a broker when several replicas must process work or new workers must fini
 1. The worker obtains the entity's [transition claim](/docs/concepts/entity-service) before running the handler. On success, the store commits the new state and event receipt in the same transaction.
 2. The worker publishes the next message, then acknowledges the inbound message. A `continued` result publishes `result.nextEvent`. A handler retry and a deferred event publish a delayed copy through your `publishDelayed`. If the worker dies before acknowledging, redelivery uses the **original workflow event ID** to find the receipt, skips the handler, and publishes the same continuation event ID again.
 
-The receipt and the late acknowledgement replace an outbox: the inbound message stays on the broker until its continuation is. Preserve receipts for at least the redelivery and replay window. Use the entity ID and event ID as an idempotency key for external effects. A payment call can succeed even if the worker dies before committing its receipt.
+The receipt and the late acknowledgement replace an outbox: the inbound message stays on the broker until its continuation is published. Preserve receipts for at least the redelivery and replay window. Use the entity ID and event ID as an idempotency key for external effects. A payment call can succeed even if the worker dies before committing its receipt.
 
 A busy entity, a missing entity, or an event that no transition accepts yet is deferred, not failed. The adapter republishes the event after 1 second, doubling to 60 seconds, up to 8 times. Then it dead-letters the message. A malformed message, an event no workflow handles, and an exhausted retry budget go to the dead-letter target at once. Give every queue or subscription a dead-letter destination.
 
@@ -36,7 +36,7 @@ Each host brings its own delay mechanism. RabbitMQ's per-message TTL expires onl
 
 ## AWS serverless
 
-Choose [Durable Lambda](/docs/plugins/durable-lambda) when you need managed checkpoints, durable retry delays, or callback waits. Pass `withDurableExecution` into `DurableLambdaEventHandler`. AWS owns execution history; the Lambda example reads transition history and cancels through the durable execution APIs. Your entity service still owns transition claims and receipts. See the [Lambda order example](/docs/examples/lambda-order-state-machine).
+Choose [Durable Lambda](/docs/plugins/durable-lambda) when you need managed checkpoints, durable retry delays, or callback waits. Pass `withDurableExecution` into `createDurableLambdaHandler`. AWS owns execution history; the Lambda example reads transition history and cancels through the durable execution APIs. Your entity service still owns transition claims and receipts. See the [Lambda order example](/docs/examples/lambda-order-state-machine).
 
 ## Azure serverless
 
@@ -44,6 +44,6 @@ Use the [Service Bus trigger](https://learn.microsoft.com/en-us/azure/azure-func
 
 ## Google Cloud serverless
 
-Use an [authenticated Pub/Sub push subscription](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions) with Cloud Run. A successful HTTP response acknowledges the push. The adapter returns it only after processing and the continuation publish succeed. Grant the push identity permission to invoke the service and grant the service identity permission to publish continuations. This adapter does not use Google Cloud Workflows.
+Use an [authenticated Pub/Sub push subscription](https://cloud.google.com/pubsub/docs/authenticate-push-subscriptions) with Cloud Run. A successful HTTP response acknowledges the push. The adapter returns it only after processing and the continuation publish succeed. A push that redelivery cannot fix goes to your `deadLetter` hook, and then the adapter acknowledges it, because Pub/Sub redelivers every non-success response. Grant the push identity permission to invoke the service and grant the service identity permission to publish continuations. This adapter does not use Google Cloud Workflows.
 
 See the [adapter contracts](/docs/api-reference/adapters) for result handling and [the broker example](https://github.com/tung-dnt/nestflow-js/tree/main/examples/broker-workflow) for the host entry points.

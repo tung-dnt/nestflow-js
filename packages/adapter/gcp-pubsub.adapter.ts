@@ -1,10 +1,11 @@
-import type { IWorkflowEvent } from '@/core';
+import type { WorkflowEvent } from '@/core';
 import {
   deliverWorkflowMessage,
   isPermanentDeliveryError,
   type PublishDelayed,
   type WorkflowConsumer,
 } from './broker-delivery';
+import { InvalidWorkflowMessageError } from './message-workflow.adapter';
 
 export interface GcpPubSubAdapterOptions {
   /** An app-owned @google-cloud/pubsub Topic for workflow messages. */
@@ -15,11 +16,13 @@ export interface GcpPubSubAdapterOptions {
   consume: WorkflowConsumer;
   /** Deliver a retry or deferred event after a delay; Pub/Sub has no per-message delay, so use Cloud Tasks or similar. */
   publishDelayed: PublishDelayed;
+  /** Store a push that redelivery cannot fix, e.g. publish it to an app-owned dead-letter topic. The adapter then acknowledges it. */
+  deadLetter: (envelope: unknown, error: unknown) => Promise<void>;
 }
 
 export interface GcpPubSubAdapter {
-  publish: (event: IWorkflowEvent<unknown>) => Promise<void>;
-  /** Consume an authenticated, wrapped Pub/Sub push. Failures must receive a non-2xx response. */
+  publish: (event: WorkflowEvent<unknown>) => Promise<void>;
+  /** Consume an authenticated, wrapped Pub/Sub push. 400 means the envelope is not a message of this subscription; any thrown error must receive a non-2xx response. */
   consumePush: (envelope: unknown) => Promise<204 | 400>;
 }
 
@@ -31,11 +34,26 @@ export function createGcpPubSubAdapter({
   subscription,
   consume,
   publishDelayed,
+  deadLetter,
 }: GcpPubSubAdapterOptions): GcpPubSubAdapter {
   const decoder = new TextDecoder('utf-8', { fatal: true });
 
-  async function publish(event: IWorkflowEvent<unknown>): Promise<void> {
+  async function publish(event: WorkflowEvent<unknown>): Promise<void> {
     await topic.publishMessage({ data: Buffer.from(JSON.stringify(event)) });
+  }
+
+  function decode(message: object): unknown {
+    const data = 'data' in message ? message.data : undefined;
+    if (typeof data !== 'string' || !data || data.length % 4 !== 0 || INVALID_BASE64.test(data)) {
+      throw new InvalidWorkflowMessageError('Pub/Sub message data is missing or not base64');
+    }
+    let text: string;
+    try {
+      text = decoder.decode(Buffer.from(data, 'base64'));
+    } catch {
+      throw new InvalidWorkflowMessageError('Pub/Sub message data is not UTF-8');
+    }
+    return JSON.parse(text);
   }
 
   async function consumePush(envelope: unknown): Promise<204 | 400> {
@@ -44,28 +62,18 @@ export function createGcpPubSubAdapter({
       !envelope ||
       !('subscription' in envelope) ||
       envelope.subscription !== subscription ||
-      !('message' in envelope)
+      !('message' in envelope) ||
+      typeof envelope.message !== 'object' ||
+      !envelope.message
     ) {
       return 400;
     }
-    const { message } = envelope;
-    if (typeof message !== 'object' || !message || !('data' in message) || typeof message.data !== 'string') {
-      return 400;
-    }
-    const { data } = message;
-    if (!data || data.length % 4 !== 0 || INVALID_BASE64.test(data)) return 400;
-
-    let raw: unknown;
     try {
-      raw = JSON.parse(decoder.decode(Buffer.from(data, 'base64')));
-    } catch {
-      return 400;
-    }
-    try {
-      await deliverWorkflowMessage(consume, publish, publishDelayed, raw);
+      await deliverWorkflowMessage(consume, publish, publishDelayed, decode(envelope.message));
     } catch (error) {
-      if (isPermanentDeliveryError(error)) return 400;
-      throw error;
+      // Pub/Sub redelivers any non-2xx answer, so a permanent failure is stored and acknowledged.
+      if (!isPermanentDeliveryError(error)) throw error;
+      await deadLetter(envelope, error);
     }
     return 204;
   }

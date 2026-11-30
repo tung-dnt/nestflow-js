@@ -5,16 +5,17 @@ import {
   WORKFLOW_DEFINITION_KEY,
   WORKFLOW_HANDLER_KEY,
   type Duration,
-  type IBackoffRetryConfig,
-  type IWorkflowDefaultRoute,
-  type IWorkflowDefinition,
-  type IWorkflowEntity,
-  type IWorkflowHandler,
-  type TDefaultHandler,
+  type BackoffRetryConfig,
+  type WorkflowRoute,
+  type WorkflowDefinition,
+  type WorkflowEntity,
+  type WorkflowHandler,
+  type DefaultHandler,
   RetryBackoff,
   type PayloadCodec,
   type RetryRequest,
   type TransitResult,
+  type TransitionClaim,
   type TransitionCompletion,
   type TransitionReceipt,
   type WorkflowExecution,
@@ -33,7 +34,7 @@ import { BadRequestException, Inject, Injectable, Logger, Optional, type OnModul
 import { DiscoveryService, ModuleRef } from '@nestjs/core';
 import { createHash } from 'node:crypto';
 import { defer, firstValueFrom, type Observable } from 'rxjs';
-import type { IWorkflowEvent } from '../types/workflow-event.interface';
+import type { WorkflowEvent } from '../types/workflow-event.interface';
 import {
   WORKFLOW_TELEMETRY,
   type TransitionTelemetryContext,
@@ -43,7 +44,7 @@ import {
 import { WORKFLOW_HISTORY, type WorkflowHistory, type WorkflowHistoryEntry } from '../types/workflow-history.interface';
 // Imported from its module, not the barrel: decorator metadata reads the token while the barrel is still loading.
 import { WORKFLOW_PAYLOAD_CODEC } from '../types/shared.type';
-import { StateRouterHelperFactory } from './router.factory';
+import { RouterFactory } from './router.factory';
 import type { RouterService } from './router.service';
 
 function transitionFailure(message: string, cause: unknown, storageError: unknown): AggregateError {
@@ -60,9 +61,23 @@ function errorSummary(cause: unknown): NonNullable<WorkflowHistoryEntry['error']
   }
 }
 
+/** A claim this orchestrator holds and must either commit or release. */
+type AcquiredClaim = Extract<TransitionClaim<unknown, string | number>, { kind: 'acquired' }>;
+
+/** A finished handler attempt with something to commit. `handlerFailure` is the error behind a failed completion. */
+type ToCommit = {
+  from: string | number;
+  to: string | number;
+  completion: TransitionCompletion;
+  handlerFailure?: { cause: unknown };
+};
+
+/** A handler attempt with nothing to commit: an idle result, or a retry request after `handlerFailure`. */
+type ToReturn = { result: TransitResult | RetryRequest; handlerFailure?: { cause: unknown } };
+
 /**
  * Central orchestration engine that discovers workflow definitions at startup
- * and routes incoming {@link IWorkflowEvent}s to the correct handler.
+ * and routes incoming {@link WorkflowEvent}s to the correct handler.
  *
  * Registered automatically by {@link WorkflowModule.register}. Adapters
  * (and application code) call {@link transit} to trigger state transitions
@@ -71,12 +86,12 @@ function errorSummary(cause: unknown): NonNullable<WorkflowHistoryEntry['error']
 @Injectable()
 export class OrchestratorService implements OnModuleInit {
   /** Event name → handlers, one per workflow name and definition version, built once during `onModuleInit`. */
-  private routes = new Map<string, IWorkflowDefaultRoute[]>();
+  private routes = new Map<string, WorkflowRoute[]>();
   private readonly logger = new Logger(OrchestratorService.name);
 
   constructor(
     private readonly discoveryService: DiscoveryService,
-    private readonly routerHelperFactory: StateRouterHelperFactory,
+    private readonly routerHelperFactory: RouterFactory,
     @Optional() @Inject(WORKFLOW_TELEMETRY) private readonly telemetry?: WorkflowTelemetry,
     @Optional() @Inject(WORKFLOW_HISTORY) private readonly history?: WorkflowHistory,
     @Optional() @Inject(WORKFLOW_PAYLOAD_CODEC) private readonly codec?: PayloadCodec,
@@ -90,13 +105,19 @@ export class OrchestratorService implements OnModuleInit {
 
       const [workflowDefinition, handlerStore, defaultHandler] = [
         Reflect.getMetadata(WORKFLOW_DEFINITION_KEY, instance.constructor) as
-          | IWorkflowDefinition<unknown, string, string | number>
+          | WorkflowDefinition<unknown, string, string | number>
           | undefined,
-        Reflect.getMetadata(WORKFLOW_HANDLER_KEY, instance.constructor) as IWorkflowHandler[] | undefined,
-        Reflect.getMetadata(WORKFLOW_DEFAULT_EVENT, instance.constructor) as TDefaultHandler<unknown> | undefined,
+        Reflect.getMetadata(WORKFLOW_HANDLER_KEY, instance.constructor) as WorkflowHandler[] | undefined,
+        Reflect.getMetadata(WORKFLOW_DEFAULT_EVENT, instance.constructor) as DefaultHandler<unknown> | undefined,
       ];
 
       if (!workflowDefinition) continue;
+      // A request- or transient-scoped workflow is only a prototype to discovery; its handlers would run on nothing.
+      if (!provider.isDependencyTreeStatic() || provider.isTransient) {
+        throw new Error(
+          `Workflow ${workflowDefinition.name} must be a singleton: it cannot be request- or transient-scoped, or inject a request-scoped provider`,
+        );
+      }
 
       const events = new Set(handlerStore?.map((handler) => handler.event));
       for (const transition of workflowDefinition.transitions) {
@@ -137,7 +158,7 @@ export class OrchestratorService implements OnModuleInit {
       const entityToken = workflowDefinition.entityService;
       const entityService = workflowModule
         ?.getProviderByKey<ModuleRef>(ModuleRef)
-        ?.instance.get<IWorkflowEntity>(entityToken, { strict: true });
+        ?.instance.get<WorkflowEntity>(entityToken, { strict: true });
       if (!entityService) {
         throw new Error(
           `Entity service ${entityToken} is not provided in the module of workflow: ${workflowDefinition.name}`,
@@ -164,7 +185,7 @@ export class OrchestratorService implements OnModuleInit {
         }
         // Retrieve retry config from metadata on the handler function (not from DI container)
         const retryConfig = Reflect.getMetadata(getRetryKey(handler.name), handler.handler) as
-          | IBackoffRetryConfig
+          | BackoffRetryConfig
           | undefined;
         if (retryConfig && (!Number.isSafeInteger(retryConfig.maxAttempts) || retryConfig.maxAttempts < 1)) {
           throw new Error(`Invalid maxAttempts for event: ${handler.event} in workflow: ${workflowDefinition.name}`);
@@ -186,17 +207,17 @@ export class OrchestratorService implements OnModuleInit {
         this.routes.set(handler.event, routes);
       }
     }
-    this.logger.log(`StateRouter initialized with ${this.routes.size} routes: `, Array.from(this.routes.keys()));
+    this.logger.log(`Workflow routes initialized with ${this.routes.size} routes: `, Array.from(this.routes.keys()));
   }
 
   /** The handlers of `event`, narrowed to `workflow` when the event names it. */
-  private routesFor({ event, workflow }: Pick<IWorkflowEvent, 'event' | 'workflow'>): IWorkflowDefaultRoute[] {
+  private routesFor({ event, workflow }: Pick<WorkflowEvent, 'event' | 'workflow'>): WorkflowRoute[] {
     const routes = this.routes.get(event) ?? [];
     return workflow === undefined ? routes : routes.filter((route) => route.definition.name === workflow);
   }
 
   /** Reject an event no workflow handles, or one several workflows handle without naming one. */
-  private assertOneWorkflow(event: string, routes: IWorkflowDefaultRoute[]): void {
+  private assertOneWorkflow(event: string, routes: WorkflowRoute[]): void {
     if (routes.length === 0) throw new UnknownWorkflowEventException(event);
     const names = new Set(routes.map((route) => route.definition.name));
     if (names.size > 1) {
@@ -219,7 +240,7 @@ export class OrchestratorService implements OnModuleInit {
   }
 
   /** Execute one attempt per subscription. Direct callers do not schedule handler retries. */
-  transit(params: IWorkflowEvent): Observable<TransitResult> {
+  transit(params: WorkflowEvent): Observable<TransitResult> {
     return defer(() => {
       const routes = this.routesFor(params);
       return (routes[0]?.owner ?? this).traceAttempt(params, routes, false) as Promise<TransitResult>;
@@ -231,7 +252,7 @@ export class OrchestratorService implements OnModuleInit {
    * after `params.attempt`, a handler error emits a {@link RetryRequest}; the caller delivers the same
    * `eventId` with `attempt + 1` after `delayMs`. The last attempt commits the failed state.
    */
-  transitAttempt(params: IWorkflowEvent): Observable<TransitResult | RetryRequest> {
+  transitAttempt(params: WorkflowEvent): Observable<TransitResult | RetryRequest> {
     return defer(() => {
       const routes = this.routesFor(params);
       return (routes[0]?.owner ?? this).traceAttempt(params, routes, true);
@@ -239,15 +260,21 @@ export class OrchestratorService implements OnModuleInit {
   }
 
   private async traceAttempt(
-    params: IWorkflowEvent,
-    routes: IWorkflowDefaultRoute[],
+    params: WorkflowEvent,
+    routes: WorkflowRoute[],
     retries: boolean,
   ): Promise<TransitResult | RetryRequest> {
     const route = routes[0];
     const telemetry = this.telemetry;
     if (!telemetry) return this.executeAttempt(params, retries, routes);
 
-    const context = route && { workflow: route.definition.name, event: params.event, attempt: params.attempt };
+    const context = route && {
+      workflow: route.definition.name,
+      event: params.event,
+      attempt: params.attempt,
+      urn: params.urn,
+      eventId: params.eventId,
+    };
     const startedAtMs = Date.now();
     const start = performance.now();
     let outcome: TransitionTrace['outcome'] = 'error';
@@ -297,19 +324,62 @@ export class OrchestratorService implements OnModuleInit {
   }
 
   private async executeAttempt(
-    params: IWorkflowEvent,
+    params: WorkflowEvent,
     retries: boolean,
-    routes: IWorkflowDefaultRoute[],
+    routes: WorkflowRoute[],
     context?: TransitionTelemetryContext,
   ): Promise<TransitResult | RetryRequest> {
-    const { urn, payload, event, eventId } = params;
+    const { claim, route } = await this.claimRoute(params, routes, context);
+    const { urn, event, eventId } = params;
+    const { definition, entityService, handlerName, logger, version } = route;
+    const router = this.routerHelperFactory.create(event, entityService, definition);
+    logger.log(`Handling workflow event ${event}`, { urn, eventId, handler: handlerName, version });
+
+    let receipt: TransitionReceipt<unknown>;
+    if (claim.kind === 'completed') {
+      receipt = claim.receipt;
+      await this.recordHistory(receipt);
+      if (context) {
+        const outcome = receipt.completion.kind;
+        this.sendTelemetry(() => this.telemetry?.log({ ...context, kind: 'receipt_replayed', outcome }));
+      }
+    } else {
+      let run: ToCommit | ToReturn;
+      try {
+        run = await this.runTransition(claim, route, router, params, retries);
+      } catch (cause) {
+        await this.releaseClaim(claim, { cause });
+        throw cause;
+      }
+      if ('result' in run) {
+        await this.releaseClaim(claim, run.handlerFailure);
+        return run.result;
+      }
+      receipt = await this.commitTransition(claim, route, params, run, context);
+    }
+
+    const { completion } = receipt;
+    if (this.codec && completion.kind === 'applied' && completion.output !== undefined) {
+      receipt = { ...receipt, completion: { kind: 'applied', output: await this.codec.decode(completion.output) } };
+    }
+    const result = await this.resolveReceipt({ event, eventId, urn }, route, receipt, router);
+    return receipt.history ? { ...result, history: receipt.history } : result;
+  }
+
+  /** Validate the event ID, claim the entity for this event, and pick the route of the definition version it runs. */
+  private async claimRoute(
+    { urn, event, eventId }: WorkflowEvent,
+    routes: WorkflowRoute[],
+    context?: TransitionTelemetryContext,
+  ) {
     if (typeof eventId !== 'string' || !eventId.trim()) {
       throw new BadRequestException('A stable workflow eventId is required');
     }
 
     this.assertOneWorkflow(event, routes);
-    const { entityService } = routes[0] as IWorkflowDefaultRoute;
-    const claim = await firstValueFrom(entityService.claimTransition(urn, eventId));
+    const { entityService } = routes[0] as WorkflowRoute;
+    // Keyed by event and ID: reusing an ID for another event on the entity cannot replay the first event's receipt.
+    const claim = await firstValueFrom(entityService.claimTransition(urn, JSON.stringify([event, eventId])));
     if (claim.kind === 'missing') throw new EntityNotFoundException(urn);
     if (claim.kind === 'cancelled') throw new WorkflowCancelledException();
     if (claim.kind === 'busy') {
@@ -321,169 +391,152 @@ export class OrchestratorService implements OnModuleInit {
     const version = entityService.version?.(claim.kind === 'completed' ? claim.receipt.entity : claim.entity) ?? 1;
     const route = routes.find((candidate) => candidate.version === version);
     if (!route) {
-      if (claim.kind === 'acquired') await firstValueFrom(claim.release(), { defaultValue: undefined });
+      if (claim.kind === 'acquired') await this.releaseClaim(claim);
       const name = routes[0]?.definition.name;
       throw new UnknownWorkflowEventException(
         event,
         `Workflow ${name} version ${version} does not handle event ${event}`,
       );
     }
-    const { definition, instance, defaultHandler, handlerName, handler, logger, retryConfig } = route;
+    return { claim, route };
+  }
+
+  /** Pick the transition the entity's state allows and run its handler. The caller owns the claim. */
+  private async runTransition(
+    claim: AcquiredClaim,
+    route: WorkflowRoute,
+    router: RouterService<unknown, string, string | number>,
+    params: WorkflowEvent,
+    retries: boolean,
+  ): Promise<ToCommit | ToReturn> {
+    const { entity } = claim;
+    const { urn, payload, event, eventId } = params;
+    const { definition, instance, defaultHandler, entityService, handlerName, handler, logger, retryConfig } = route;
     const canRetry = retries && retryConfig !== undefined && params.attempt + 1 < retryConfig.maxAttempts;
-    const router = this.routerHelperFactory.create(event, entityService, definition);
-    logger.log(`Handling workflow event ${event}`, { urn, eventId, handler: handlerName, version });
 
-    let receipt: TransitionReceipt<unknown>;
-    if (claim.kind === 'completed') {
-      receipt = claim.receipt;
-      if (receipt.history && receipt.history.event !== event) {
-        throw new BadRequestException(
-          `Event ID was already used for event: ${receipt.history.event} on this entity and cannot be reused for event: ${event}`,
-        );
+    const state = entityService.status(entity);
+    // shortcut: a timeout is stale only once the entity leaves its state; re-entering the same idle state before
+    // an old deadline lets that deadline expire the new visit. Give each visit its own state when that matters.
+    if (params.timeoutOf !== undefined && params.timeoutOf !== state) {
+      throw new StaleTimeoutException(event, params.timeoutOf);
+    }
+    const { transition, hasEventStateMatch } = router.findValidTransition(entity, payload);
+    if (!transition) {
+      if (hasEventStateMatch && router.isInIdleStatus(entity)) {
+        return { result: this.idleResult(router, definition, urn, eventId, state) };
       }
-      await this.recordHistory(receipt);
-      if (context) {
-        const outcome = receipt.completion.kind;
-        this.sendTelemetry(() => this.telemetry?.log({ ...context, kind: 'receipt_replayed', outcome }));
-      }
-    } else {
-      const { entity } = claim;
-      let committed = false;
-      let failure: { cause: unknown } | undefined;
-      try {
-        const state = entityService.status(entity);
-        // shortcut: a timeout is stale only once the entity leaves its state; re-entering the same idle state before
-        // an old deadline lets that deadline expire the new visit. Give each visit its own state when that matters.
-        if (params.timeoutOf !== undefined && params.timeoutOf !== state) {
-          throw new StaleTimeoutException(event, params.timeoutOf);
-        }
-        const { transition, hasEventStateMatch } = router.findValidTransition(entity, payload);
-        if (!transition) {
-          if (hasEventStateMatch && router.isInIdleStatus(entity)) {
-            return this.idleResult(router, definition, urn, eventId, state);
-          }
-          await defaultHandler?.call(instance, entity, event, payload);
-          throw new NoMatchingTransitionException(event, state);
-        }
+      await defaultHandler?.call(instance, entity, event, payload);
+      throw new NoMatchingTransitionException(event, state);
+    }
 
-        const controller = new AbortController();
-        const execution: WorkflowExecution = {
-          signal: controller.signal,
-          heartbeat: async () => {
-            controller.signal.throwIfAborted();
-            if (!claim.renew) throw new LeaseRenewalUnsupportedException();
-            try {
-              await firstValueFrom(claim.renew(), { defaultValue: undefined });
-              if (entityService.cancellation && (await firstValueFrom(entityService.cancellation.isRequested(urn)))) {
-                throw new WorkflowCancelledException();
-              }
-            } catch (error) {
-              controller.abort(error);
-              throw error;
-            }
-          },
-        };
-        const args = await router.buildParamDecorators(entity, payload, instance, handlerName, eventId, execution);
-        let completion: TransitionCompletion;
-        let handlerFailure: { cause: unknown } | undefined;
+    const controller = new AbortController();
+    const execution: WorkflowExecution = {
+      signal: controller.signal,
+      heartbeat: async () => {
+        controller.signal.throwIfAborted();
+        if (!claim.renew) throw new LeaseRenewalUnsupportedException();
         try {
-          const output = await this.runUntilAborted(
-            () => handler.apply(instance, args),
-            controller,
-            route.timeout,
-            event,
-          );
-          completion = { kind: 'applied', output };
-        } catch (cause) {
-          // A cancelled entity takes no failure commit; the claim is released and the delivery dropped.
-          if (cause instanceof WorkflowCancelledException) throw cause;
-          const outcome = cause instanceof UnretriableException ? 'unretriable' : canRetry ? 'retry' : 'exhausted';
-          logger.warn('Workflow handler failed', {
-            urn,
-            eventId,
-            attempt: params.attempt,
-            outcome,
-            error: errorSummary(cause),
-          });
-          if (outcome === 'retry') {
-            failure = { cause };
-            return {
-              status: 'retry',
-              delayMs: retryConfig ? RetryBackoff.calculateDelay(params.attempt, retryConfig) : 0,
-            };
+          await firstValueFrom(claim.renew(), { defaultValue: undefined });
+          if (entityService.cancellation && (await firstValueFrom(entityService.cancellation.isRequested(urn)))) {
+            throw new WorkflowCancelledException();
           }
-          completion = { kind: outcome };
-          handlerFailure = { cause };
-        }
-
-        const targetState = completion.kind === 'applied' ? transition.to : definition.states.failed;
-        const history: WorkflowHistoryEntry | undefined = this.history && {
-          workflow: definition.name,
-          event,
-          eventId,
-          urn,
-          from: state,
-          to: targetState,
-          outcome: completion.kind,
-          attempt: params.attempt,
-          committedAtMs: Date.now(),
-          ...(handlerFailure && { error: errorSummary(handlerFailure.cause) }),
-          ...(definition.history?.payload && { payload: this.codec ? await this.codec.encode(payload) : payload }),
-        };
-        // Receipts and history hold only encoded payloads; the store never sees plaintext.
-        const stored: TransitionCompletion =
-          this.codec && completion.kind === 'applied' && completion.output !== undefined
-            ? { kind: 'applied', output: await this.codec.encode(completion.output) }
-            : completion;
-        try {
-          receipt = await firstValueFrom(claim.commit(targetState, stored, history));
-          committed = true;
         } catch (error) {
-          if (context) this.sendTelemetry(() => this.telemetry?.log({ ...context, kind: 'commit_unconfirmed' }));
-          if (!handlerFailure) throw error;
-          throw transitionFailure('Could not record workflow handler failure', handlerFailure.cause, error);
+          controller.abort(error);
+          throw error;
         }
-        if (history && !receipt.history) {
-          logger.error(
-            'Entity service did not store the workflow history entry; commit() must accept it as its third argument',
-            { urn, eventId },
-          );
-        }
-        if (context) {
-          this.sendTelemetry(() =>
-            this.telemetry?.log({
-              ...context,
-              kind: 'transition_committed',
-              from: state,
-              to: targetState,
-              outcome: completion.kind,
-            }),
-          );
-        }
-        logger.log('Workflow transition committed', { urn, eventId, outcome: completion.kind });
-        await this.recordHistory(receipt);
-        if (completion.kind === 'exhausted') throw handlerFailure?.cause;
-      } catch (cause) {
-        failure = { cause };
-        throw cause;
-      } finally {
-        if (!committed) {
-          try {
-            await firstValueFrom(claim.release(), { defaultValue: undefined });
-          } catch (error) {
-            if (!failure) throw error;
-            throw transitionFailure('Could not release workflow transition claim', failure.cause, error);
-          }
-        }
+      },
+    };
+    const args = await router.buildParamDecorators(entity, payload, instance, handlerName, eventId, execution);
+    try {
+      const output = await this.runUntilAborted(() => handler.apply(instance, args), controller, route.timeout, event);
+      return { from: state, to: transition.to, completion: { kind: 'applied', output } };
+    } catch (cause) {
+      // A cancelled entity takes no failure commit; the claim is released and the delivery dropped.
+      if (cause instanceof WorkflowCancelledException) throw cause;
+      const outcome = cause instanceof UnretriableException ? 'unretriable' : canRetry ? 'retry' : 'exhausted';
+      logger.warn('Workflow handler failed', {
+        urn,
+        eventId,
+        attempt: params.attempt,
+        outcome,
+        error: errorSummary(cause),
+      });
+      const handlerFailure = { cause };
+      if (outcome === 'retry') {
+        const delayMs = retryConfig ? RetryBackoff.calculateDelay(params.attempt, retryConfig) : 0;
+        return { result: { status: 'retry', delayMs }, handlerFailure };
       }
+      return { from: state, to: definition.states.failed, completion: { kind: outcome }, handlerFailure };
     }
+  }
 
-    const { completion } = receipt;
-    if (this.codec && completion.kind === 'applied' && completion.output !== undefined) {
-      receipt = { ...receipt, completion: { kind: 'applied', output: await this.codec.decode(completion.output) } };
+  /** Commit a finished handler attempt and record its history. A commit that cannot complete releases the claim. */
+  private async commitTransition(
+    claim: AcquiredClaim,
+    route: WorkflowRoute,
+    params: WorkflowEvent,
+    { from, to, completion, handlerFailure }: ToCommit,
+    context?: TransitionTelemetryContext,
+  ): Promise<TransitionReceipt<unknown>> {
+    const { urn, payload, event, eventId } = params;
+    const { definition, logger } = route;
+    let history: WorkflowHistoryEntry | undefined;
+    let receipt: TransitionReceipt<unknown>;
+    try {
+      history = this.history && {
+        workflow: definition.name,
+        event,
+        eventId,
+        urn,
+        from,
+        to,
+        outcome: completion.kind,
+        attempt: params.attempt,
+        committedAtMs: Date.now(),
+        ...(handlerFailure && { error: errorSummary(handlerFailure.cause) }),
+        ...(definition.history?.payload && { payload: this.codec ? await this.codec.encode(payload) : payload }),
+      };
+      // Receipts and history hold only encoded payloads; the store never sees plaintext.
+      const stored: TransitionCompletion =
+        this.codec && completion.kind === 'applied' && completion.output !== undefined
+          ? { kind: 'applied', output: await this.codec.encode(completion.output) }
+          : completion;
+      try {
+        receipt = await firstValueFrom(claim.commit(to, stored, history));
+      } catch (error) {
+        if (context) this.sendTelemetry(() => this.telemetry?.log({ ...context, kind: 'commit_unconfirmed' }));
+        if (!handlerFailure) throw error;
+        throw transitionFailure('Could not record workflow handler failure', handlerFailure.cause, error);
+      }
+    } catch (cause) {
+      await this.releaseClaim(claim, { cause });
+      throw cause;
     }
-    const result = await this.resolveReceipt({ event, eventId, urn }, route, receipt, router);
-    return receipt.history ? { ...result, history: receipt.history } : result;
+    if (history && !receipt.history) {
+      logger.error(
+        'Entity service did not store the workflow history entry; commit() must accept it as its third argument',
+        { urn, eventId },
+      );
+    }
+    if (context) {
+      this.sendTelemetry(() =>
+        this.telemetry?.log({ ...context, kind: 'transition_committed', from, to, outcome: completion.kind }),
+      );
+    }
+    logger.log('Workflow transition committed', { urn, eventId, outcome: completion.kind });
+    await this.recordHistory(receipt);
+    if (completion.kind === 'exhausted') throw handlerFailure?.cause;
+    return receipt;
+  }
+
+  /** Release a claim that will not commit. A failed release is joined with `failure`, the reason it was dropped. */
+  private async releaseClaim(claim: AcquiredClaim, failure?: { cause: unknown }): Promise<void> {
+    try {
+      await firstValueFrom(claim.release(), { defaultValue: undefined });
+    } catch (error) {
+      if (!failure) throw error;
+      throw transitionFailure('Could not release workflow transition claim', failure.cause, error);
+    }
   }
 
   /** Hand the entry to the host before the adapter sees the result, so redelivery retries it. */
@@ -493,8 +546,8 @@ export class OrchestratorService implements OnModuleInit {
   }
 
   private async resolveReceipt(
-    { event, eventId, urn }: Pick<IWorkflowEvent, 'event' | 'eventId' | 'urn'>,
-    { definition, entityService }: IWorkflowDefaultRoute,
+    { event, eventId, urn }: Pick<WorkflowEvent, 'event' | 'eventId' | 'urn'>,
+    { definition, entityService }: WorkflowRoute,
     receipt: TransitionReceipt<unknown>,
     router: RouterService<unknown, string, string | number>,
   ): Promise<TransitResult> {
@@ -537,7 +590,7 @@ export class OrchestratorService implements OnModuleInit {
   /** An idle result; a state with `onTimeout` also carries the timeout event, whose ID is derived and so replay-stable. */
   private idleResult(
     router: RouterService<unknown, string, string | number>,
-    definition: IWorkflowDefaultRoute['definition'],
+    definition: WorkflowRoute['definition'],
     urn: string | number,
     eventId: string,
     state: string | number,

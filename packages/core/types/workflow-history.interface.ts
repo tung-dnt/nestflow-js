@@ -28,7 +28,7 @@ export interface WorkflowHistoryPage {
 /**
  * Host-provided transition history. Methods return cold Observables that emit once.
  * `record()` receives each committed entry at least once, before the adapter sees the
- * result; deduplicate by `urn` and `eventId`. Omit it when `list()` reads entries the
+ * result; deduplicate by `urn`, `event` and `eventId`. Omit it when `list()` reads entries the
  * host already stores, such as receipts or durable checkpoints.
  */
 export interface WorkflowHistory {

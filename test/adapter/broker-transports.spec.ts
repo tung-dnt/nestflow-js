@@ -7,7 +7,7 @@ import {
   InvalidWorkflowMessageError,
   type RabbitMQChannel,
 } from '@/adapter';
-import type { IWorkflowEvent, TransitResult } from '@/core';
+import type { WorkflowEvent, TransitResult } from '@/core';
 import { RetryExhaustedException, WorkflowCancelledException } from '@/exception';
 import { describe, expect, test, vi } from 'vite-plus/test';
 
@@ -17,7 +17,7 @@ const event = {
   eventId: 'producer-event-123',
   attempt: 0,
   payload: { name: 'cà phê' },
-} satisfies IWorkflowEvent<unknown>;
+} satisfies WorkflowEvent<unknown>;
 const finalResult: TransitResult = { status: 'final', state: 'done' };
 const content = Buffer.from(JSON.stringify(event));
 const queue = 'orders';
@@ -234,31 +234,43 @@ describe('Google Pub/Sub transport', () => {
       subscription,
       consume,
       publishDelayed: vi.fn(),
+      deadLetter: vi.fn(),
     });
     const body = { subscription, message: { messageId: 'google-assigned-id', data: content.toString('base64') } };
     await expect(consumePush(body)).resolves.toBe(204);
     expect(consume).toHaveBeenCalledExactlyOnceWith(event);
   });
 
-  test('negative-acknowledges malformed pushes and keeps processing failures visible', async () => {
+  test('answers 400 for a misrouted envelope and dead-letters an undecodable or rejected message', async () => {
     const distributedFailure = new Error('database unavailable');
     const consume = vi
       .fn()
       .mockRejectedValueOnce(new InvalidWorkflowMessageError('Missing eventId'))
       .mockRejectedValueOnce(distributedFailure);
+    const deadLetter = vi.fn(async () => {});
     const { consumePush } = createGcpPubSubAdapter({
       topic: { publishMessage: vi.fn() },
       subscription,
       consume,
       publishDelayed: vi.fn(),
+      deadLetter,
     });
     const body = { subscription, message: { data: content.toString('base64') } };
     await expect(consumePush({ ...body, subscription: 'unrelated' })).resolves.toBe(400);
-    await expect(consumePush({ ...body, message: { data: 'A?==' } })).resolves.toBe(400);
-    await expect(consumePush({ ...body, message: { data: Buffer.from('{').toString('base64') } })).resolves.toBe(400);
+    await expect(consumePush({ subscription })).resolves.toBe(400);
+    await expect(consumePush({ ...body, message: 'text' })).resolves.toBe(400);
+    expect(deadLetter).not.toHaveBeenCalled();
+
+    const undecodable = [{}, { data: 'A?==' }, { data: Buffer.from('{').toString('base64') }];
+    for (const message of undecodable) await expect(consumePush({ ...body, message })).resolves.toBe(204);
     expect(consume).not.toHaveBeenCalled();
-    await expect(consumePush({ ...body, message: { data: Buffer.from('{}').toString('base64') } })).resolves.toBe(400);
+    expect(deadLetter).toHaveBeenCalledTimes(3);
+
+    const rejected = { ...body, message: { data: Buffer.from('{}').toString('base64') } };
+    await expect(consumePush(rejected)).resolves.toBe(204);
+    expect(deadLetter).toHaveBeenLastCalledWith(rejected, expect.any(InvalidWorkflowMessageError));
     await expect(consumePush(body)).rejects.toBe(distributedFailure);
+    expect(deadLetter).toHaveBeenCalledTimes(4);
   });
 
   test('preserves the producer eventId and propagates a failed publish', async () => {
@@ -269,6 +281,7 @@ describe('Google Pub/Sub transport', () => {
       subscription,
       consume: vi.fn(),
       publishDelayed: vi.fn(),
+      deadLetter: vi.fn(),
     });
     const publishing = publish(event);
     expect(publishMessage).toHaveBeenCalledExactlyOnceWith({ data: content });

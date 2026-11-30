@@ -9,6 +9,9 @@ export const WORKFLOW_DEFAULT_EVENT = 'workflow.default';
  * Only one default handler per workflow class is allowed — subsequent
  * decorations are silently ignored.
  *
+ * Broker adapters may defer an unmatched event and redeliver it, so the fallback can run once per delivery:
+ * keep it idempotent.
+ *
  * @example
  * ```typescript
  * @OnDefault

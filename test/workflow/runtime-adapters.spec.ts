@@ -1,5 +1,12 @@
-import { type Observable, defer, of, firstValueFrom } from 'rxjs';
-import { InMemoryWorkflowEntity, InvalidWorkflowMessageError, processWorkflowMessage, runInProcess } from '@/adapter';
+import { type Observable, defer, of, firstValueFrom, throwError } from 'rxjs';
+import {
+  BaseWorkflowAdapter,
+  createDurableLambdaHandler,
+  InMemoryWorkflowEntity,
+  InvalidWorkflowMessageError,
+  processWorkflowMessage,
+  runInProcess,
+} from '@/adapter';
 import {
   Entity,
   EventId,
@@ -11,14 +18,16 @@ import {
   Workflow,
   WorkflowModule,
   WORKFLOW_TELEMETRY,
-  type IWorkflowEvent,
+  type WorkflowEvent,
   type TransitionTrace,
+  type TransitResult,
   type WorkflowTelemetry,
 } from '@/core';
-import { UnretriableException } from '@/exception';
+import { EntityBusyException, UnretriableException } from '@/exception';
 import { BadRequestException } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { afterEach, describe, expect, test } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vite-plus/test';
+import { MockDurableContext, mockWithDurableExecution } from '../e2e/fixtures/mock-durable-context';
 
 type State = 'pending' | 'review' | 'done' | 'failed';
 type Order = { id: string | number; state: State; notes: string[] };
@@ -47,10 +56,12 @@ describe('Workflow runtime adapters', () => {
 
   async function createWorkflow({
     idle = false,
+    onTimeout,
     canFinish = () => true,
     handleSubmit = (payload) => payload,
   }: {
     idle?: boolean;
+    onTimeout?: string;
     canFinish?: (payload: unknown) => boolean;
     handleSubmit?: (payload: unknown) => unknown;
   } = {}) {
@@ -63,7 +74,11 @@ describe('Workflow runtime adapters', () => {
     @Workflow<Order, string, State>({
       name: 'OrderWorkflow',
       entityService: orders,
-      states: { finals: ['done', 'failed'], idles: idle ? ['review'] : [], failed: 'failed' },
+      states: {
+        finals: ['done', 'failed'],
+        idles: idle ? [onTimeout ? { state: 'review', onTimeout } : 'review'] : [],
+        failed: 'failed',
+      },
       defaultCallbackTimeout: waitTimeout,
       transitions: [
         { from: ['pending'], to: 'review', event: submit.event },
@@ -72,7 +87,7 @@ describe('Workflow runtime adapters', () => {
     })
     class OrderWorkflow {
       @OnEvent(submit.event)
-      @WithRetry({ handler: 'submit', maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 1 })
+      @WithRetry({ maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 1 })
       async submit(
         @Entity() order: Order,
         @EventId() eventId: string,
@@ -107,7 +122,7 @@ describe('Workflow runtime adapters', () => {
     }).compile();
     modules.push(app);
     await app.init();
-    return { orchestrator: app.get(OrchestratorService), store, submitted, finished, traces };
+    return { app, orchestrator: app.get(OrchestratorService), store, submitted, finished, traces };
   }
 
   test('processes one broker transition and replays the same continuation without repeating effects', async () => {
@@ -299,7 +314,7 @@ describe('Workflow runtime adapters', () => {
     expect((await firstValueFrom(store.load(submit.urn)))?.state).toBe('review');
     expect(finished).toEqual([]);
 
-    const resume: IWorkflowEvent<unknown> = {
+    const resume: WorkflowEvent<unknown> = {
       urn: submit.urn,
       event: finishEvent,
       eventId: 'review-1',
@@ -311,6 +326,210 @@ describe('Workflow runtime adapters', () => {
       state: 'done',
     });
     expect(finished).toEqual([{ eventId: 'review-1', payload: 'approved' }]);
+  });
+
+  describe('BaseWorkflowAdapter loop', () => {
+    class ScriptedAdapter extends BaseWorkflowAdapter<void, string> {
+      constructor(
+        orchestrator: OrchestratorService,
+        private readonly script: (iteration: number) => TransitResult,
+      ) {
+        super(orchestrator);
+      }
+
+      run(event: WorkflowEvent): Promise<string> {
+        return this.runWorkflowLoop(event, undefined);
+      }
+
+      protected async executeTransit(_event: WorkflowEvent, iteration: number): Promise<TransitResult> {
+        return this.script(iteration);
+      }
+
+      protected onFinal(result: Extract<TransitResult, { status: 'final' }>): string {
+        return String(result.state);
+      }
+
+      protected async onIdle(_result: Extract<TransitResult, { status: 'idle' }>, event: WorkflowEvent) {
+        return event;
+      }
+
+      protected async onContinued(result: Extract<TransitResult, { status: 'continued' }>) {
+        return result.nextEvent;
+      }
+
+      protected async onNoTransition(
+        _result: Extract<TransitResult, { status: 'no_transition' }>,
+        event: WorkflowEvent,
+      ) {
+        return event;
+      }
+    }
+
+    test('stops a cycle of automatic continuations and names the last event', async () => {
+      const { orchestrator } = await createWorkflow();
+      const adapter = new ScriptedAdapter(orchestrator, (iteration) => {
+        // Without the limit this loop never yields to the event loop, so stop it here instead of hanging.
+        if (iteration > 5000) throw new Error('The loop did not stop');
+        return { status: 'continued', nextEvent: { ...submit, event: `cycle.${iteration}` } };
+      });
+      await expect(adapter.run(submit)).rejects.toThrow(
+        'Stopped after 1000 automatic continuations; last event: cycle.1000',
+      );
+    });
+
+    test('restarts the count at an idle or no_transition result', async () => {
+      const { orchestrator } = await createWorkflow();
+      const adapter = new ScriptedAdapter(orchestrator, (iteration): TransitResult => {
+        if (iteration === 4000) return { status: 'final', state: 'done' };
+        if (iteration % 1000 === 999) {
+          return { status: iteration % 2000 === 999 ? 'idle' : 'no_transition', state: 'review' };
+        }
+        return { status: 'continued', nextEvent: { ...submit, event: `cycle.${iteration}` } };
+      });
+      await expect(adapter.run(submit)).resolves.toBe('done');
+    });
+  });
+
+  describe('Durable adapter', () => {
+    const start = { urn: submit.urn, eventId: submit.eventId, initialEvent: submit.event, payload: submit.payload };
+    const completed = { urn: submit.urn, status: 'completed', state: 'done' };
+    const durable = (app: TestingModule) => createDurableLambdaHandler(app, mockWithDurableExecution);
+
+    test('retries a busy claim after a delay and completes the workflow', async () => {
+      const { app, store } = await createWorkflow();
+      vi.spyOn(store, 'claimTransition').mockReturnValueOnce(of({ kind: 'busy' as const }));
+      const ctx = new MockDurableContext();
+      await expect(durable(app)(start, ctx)).resolves.toEqual(completed);
+      expect(ctx.stepRetries).toEqual([{ step: 'transit:order.submit:0:0', delay: { seconds: 1 } }]);
+    });
+
+    test('does not retry a verdict of the engine', async () => {
+      const { app, orchestrator } = await createWorkflow();
+      const transit = vi.spyOn(orchestrator, 'transitAttempt');
+      const ctx = new MockDurableContext();
+      await expect(durable(app)({ ...start, initialEvent: 'order.unknown' }, ctx)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(transit).toHaveBeenCalledOnce();
+      expect(ctx.stepRetries).toEqual([]);
+    });
+
+    test('does not retry an error other than a busy claim', async () => {
+      const { app, store } = await createWorkflow();
+      const storageError = new Error('Storage unavailable');
+      vi.spyOn(store, 'claimTransition').mockReturnValueOnce(throwError(() => storageError));
+      const ctx = new MockDurableContext();
+      await expect(durable(app)(start, ctx)).rejects.toBe(storageError);
+      expect(ctx.stepRetries).toEqual([]);
+    });
+
+    test('gives up on a claim that stays busy once the retry bound passes', async () => {
+      const { app, store } = await createWorkflow();
+      const claim = vi.spyOn(store, 'claimTransition').mockReturnValue(of({ kind: 'busy' as const }));
+      const ctx = new MockDurableContext();
+      await expect(durable(app)(start, ctx)).rejects.toBeInstanceOf(EntityBusyException);
+      expect(claim).toHaveBeenCalledTimes(ctx.stepRetries.length + 1);
+      expect(ctx.stepRetries.every(({ delay }) => delay !== undefined && delay.seconds > 0)).toBe(true);
+    });
+
+    describe('idle deadline', () => {
+      const t0 = Date.UTC(2026, 0, 1);
+      const approved = JSON.stringify({ event: finishEvent, payload: 'approved' });
+      const rejected = JSON.stringify({ event: finishEvent, payload: 'not yet' });
+
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(t0);
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      test('waits only for the time left after a guard rejects a callback', async () => {
+        const { app } = await createWorkflow({ idle: true, canFinish: (payload) => payload === 'approved' });
+        const ctx = new MockDurableContext();
+        const running = durable(app)(start, ctx);
+
+        await ctx.waitUntilCallbackRegistered('idle:review:0');
+        expect(ctx.getCallbackTimeout('idle:review:0')).toEqual(waitTimeout);
+        vi.setSystemTime(t0 + 40_000);
+        ctx.submitCallback('idle:review:0', rejected);
+
+        await ctx.waitUntilCallbackRegistered('idle:review:1');
+        expect(ctx.getCallbackTimeout('idle:review:1')).toEqual({ seconds: 20 });
+        ctx.submitCallback('idle:review:1', approved);
+        await expect(running).resolves.toEqual(completed);
+      });
+
+      test('delivers the timeout event at once when a rejected callback arrives past the deadline', async () => {
+        const { app } = await createWorkflow({
+          idle: true,
+          onTimeout: finishEvent,
+          canFinish: (payload) => payload === 'approved' || payload === undefined,
+        });
+        const ctx = new MockDurableContext();
+        const running = durable(app)(start, ctx);
+
+        await ctx.waitUntilCallbackRegistered('idle:review:0');
+        vi.setSystemTime(t0 + 90_000);
+        ctx.submitCallback('idle:review:0', rejected);
+
+        await Promise.race([running, ctx.waitUntilCallbackRegistered('idle:review:1')]);
+        expect(ctx.getCallbackTimeout('idle:review:1')).toBeUndefined();
+        await expect(running).resolves.toEqual(completed);
+      });
+
+      test('gives a timeout event that its guard rejects a full new deadline', async () => {
+        let timeoutEvents = 0;
+        const { app } = await createWorkflow({
+          idle: true,
+          onTimeout: finishEvent,
+          canFinish: (payload) => {
+            // A timeout event has no payload. A second one would mean the deadline was not renewed, so fail, not loop.
+            if (payload === undefined && ++timeoutEvents > 1) throw new Error('The timeout event fired again at once');
+            return payload === 'approved';
+          },
+        });
+        const ctx = new MockDurableContext();
+        const running = durable(app)(start, ctx);
+
+        await ctx.waitUntilCallbackRegistered('idle:review:0');
+        vi.setSystemTime(t0 + 61_000);
+        ctx.timeoutCallback('idle:review:0');
+
+        await Promise.race([ctx.waitUntilCallbackRegistered('idle:review:1'), running]);
+        expect(ctx.getCallbackTimeout('idle:review:1')).toEqual(waitTimeout);
+        ctx.submitCallback('idle:review:1', approved);
+        await expect(running).resolves.toEqual(completed);
+      });
+
+      test('restarts the deadline for an idle checkpoint written before readings were recorded', async () => {
+        class OlderContext extends MockDurableContext {
+          override async step<T>(
+            name: string,
+            fn: () => Promise<T>,
+            options?: Parameters<MockDurableContext['step']>[2],
+          ) {
+            const result = await super.step(name, fn, options);
+            return result && typeof result === 'object' && 'idleAtMs' in result
+              ? { ...result, idleAtMs: undefined }
+              : result;
+          }
+        }
+        const { app } = await createWorkflow({ idle: true, canFinish: (payload) => payload === 'approved' });
+        const ctx = new OlderContext();
+        const running = durable(app)(start, ctx);
+
+        await ctx.waitUntilCallbackRegistered('idle:review:0');
+        ctx.submitCallback('idle:review:0', rejected);
+
+        await ctx.waitUntilCallbackRegistered('idle:review:1');
+        expect(ctx.getCallbackTimeout('idle:review:1')).toEqual({ seconds: 60 });
+        ctx.submitCallback('idle:review:1', approved);
+        await expect(running).resolves.toEqual(completed);
+      });
+    });
   });
 });
 

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { IWorkflowEntity, IWorkflowEvent } from '@/core';
+import type { WorkflowEntity, WorkflowEvent } from '@/core';
 
 /**
  * Create a workflow event for testing
@@ -9,7 +9,7 @@ export function createWorkflowEvent(
   urn: string | number,
   payload?: unknown,
   attempt = 0,
-): IWorkflowEvent<unknown> {
+): WorkflowEvent<unknown> {
   return {
     event,
     urn,
@@ -22,7 +22,7 @@ export function createWorkflowEvent(
 /**
  * Assert entity is in expected state
  */
-export function assertEntityState<T>(entity: T, entityService: IWorkflowEntity<T>, expectedState: any): void {
+export function assertEntityState<T>(entity: T, entityService: WorkflowEntity<T>, expectedState: any): void {
   const actualState = entityService.status(entity);
   if (actualState !== expectedState) {
     throw new Error(`Expected entity to be in state "${expectedState}" but was in state "${actualState}"`);

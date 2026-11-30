@@ -1,5 +1,5 @@
 import type { Duration } from './shared.type';
-import type { IWorkflowEvent } from './workflow-event.interface';
+import type { WorkflowEvent } from './workflow-event.interface';
 import type { WorkflowHistoryEntry } from './workflow-history.interface';
 
 /**
@@ -27,9 +27,9 @@ export type TransitResult = (
       timeout?: Duration;
       output?: unknown;
       /** Deliver this when `timeout` passes without another event; set when the idle state declares `onTimeout`. */
-      timeoutEvent?: IWorkflowEvent;
+      timeoutEvent?: WorkflowEvent;
     }
-  | { status: 'continued'; nextEvent: IWorkflowEvent }
+  | { status: 'continued'; nextEvent: WorkflowEvent }
   | { status: 'no_transition'; state: string | number; timeout?: Duration; output?: unknown }
 ) & { history?: WorkflowHistoryEntry };
 

@@ -145,6 +145,38 @@ describe('WorkflowModule', () => {
     }
   });
 
+  test.each([
+    ['request', Scope.REQUEST],
+    ['transient', Scope.TRANSIENT],
+  ])('rejects a %s-scoped workflow at startup', async (_label, scope) => {
+    @Workflow<Entity, string, Entity['state']>({
+      name: 'scoped',
+      entityService: 'entity.scoped',
+      states: { finals: ['done', 'failed'], idles: [], failed: 'failed' },
+      transitions: [{ from: ['pending'], to: 'done', event: 'scoped.finish' }],
+    })
+    @Injectable({ scope })
+    class ScopedWorkflow {
+      @OnEvent('scoped.finish')
+      async finish() {}
+    }
+
+    const app = await Test.createTestingModule({
+      imports: [
+        WorkflowModule.register({
+          entities: [{ provide: 'entity.scoped', useValue: new Store('state') }],
+          workflows: [ScopedWorkflow],
+        }),
+      ],
+    }).compile();
+
+    try {
+      await expect(app.init()).rejects.toThrow('Workflow scoped must be a singleton');
+    } finally {
+      await app.close();
+    }
+  });
+
   afterEach(async () => {
     await module.close();
   });

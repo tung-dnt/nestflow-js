@@ -1,6 +1,14 @@
 import { firstValueFrom } from 'rxjs';
 import { BadRequestException, type INestApplicationContext } from '@nestjs/common';
-import { OrchestratorService, type IWorkflowEvent, type RetryRequest, type TransitResult } from '@/core';
+import {
+  durationToMs,
+  OrchestratorService,
+  type Duration,
+  type WorkflowEvent,
+  type RetryRequest,
+  type TransitResult,
+} from '@/core';
+import { EntityBusyException } from '@/exception/entity-busy.exception';
 import { randomUUID } from 'node:crypto';
 import { BaseWorkflowAdapter } from './base-workflow.adapter';
 
@@ -21,13 +29,15 @@ export interface DurableWorkflowResult {
 
 /**
  * Minimal interface for the AWS Durable Execution SDK's DurableContext.
- * The actual SDK (`@aws/durable-execution-sdk-js`) is a peer dependency — only needed at runtime.
+ * The adapter never imports `@aws/durable-execution-sdk-js`; the app passes the SDK's `withDurableExecution`.
  */
-export interface IDurableContext {
+export interface DurableContextLike {
   step<T>(
     name: string,
     fn: () => Promise<T>,
-    options?: { retryStrategy?: (error: Error, attemptCount: number) => { shouldRetry: boolean } },
+    options?: {
+      retryStrategy?: (error: Error, attemptCount: number) => { shouldRetry: boolean; delay?: { seconds: number } };
+    },
   ): Promise<T>;
   waitForCallback<T>(
     name: string,
@@ -38,7 +48,7 @@ export interface IDurableContext {
   logger: { info(msg: string, data?: any): void };
 }
 
-type DurableWorkflowHandler = (event: DurableWorkflowEvent, ctx: IDurableContext) => Promise<DurableWorkflowResult>;
+type DurableWorkflowHandler = (event: DurableWorkflowEvent, ctx: DurableContextLike) => Promise<DurableWorkflowResult>;
 
 export type WithDurableExecution<WrappedHandler = DurableWorkflowHandler> = (
   handler: DurableWorkflowHandler,
@@ -52,7 +62,7 @@ export interface DurableCallbackRegistration {
   kind: 'idle' | 'no_transition';
 }
 
-export interface DurableLambdaEventHandlerOptions {
+export interface DurableLambdaHandlerOptions {
   /** Persist or publish each callback ID so the app can resume the entity. Runs at least once per wait. */
   onCallback?: (registration: DurableCallbackRegistration) => Promise<void>;
   /**
@@ -65,6 +75,20 @@ export interface DurableLambdaEventHandlerOptions {
 
 const DEFAULT_CALLBACK_TIMEOUT = { hours: 24 };
 const NO_STEP_RETRY = { retryStrategy: () => ({ shouldRetry: false }) };
+
+// shortcut: 7 attempts over 63 s (1, 2, 4 … 32 s apart) outlast a 60 s claim lease; make it an option for a longer one.
+const TRANSIT_ATTEMPTS = 7;
+// shortcut: storage errors are not step-retried. A handler's last failure, which the orchestrator throws on purpose,
+// looks the same, so the entity service's client must retry its own transient errors.
+const TRANSIT_STEP_RETRY = {
+  retryStrategy: (error: Error, attempt: number) =>
+    error instanceof EntityBusyException && attempt < TRANSIT_ATTEMPTS
+      ? { shouldRetry: true, delay: { seconds: 2 ** (attempt - 1) } }
+      : { shouldRetry: false },
+};
+
+/** An idle result as the transit step checkpoints it: `idleAtMs` is the clock reading its wait's deadline counts from. */
+type CheckpointedIdle = Extract<TransitResult, { status: 'idle' }> & { idleAtMs?: number };
 
 /**
  * Parse a callback result from the SDK.
@@ -91,20 +115,28 @@ function parseCallbackResult(raw: unknown): { event: string; payload?: unknown }
   return { event: value.event, payload: 'payload' in value ? value.payload : undefined };
 }
 
-class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, DurableWorkflowResult> {
+class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<DurableContextLike, DurableWorkflowResult> {
+  /**
+   * The idle wait each callback event came out of. A callback a guard rejects leaves the entity in the same state, so
+   * its next wait runs out the same deadline instead of restarting the clock.
+   * shortcut: a result cannot tell a rejected event from a commit back into the same state, so both keep the deadline.
+   * shortcut: a rollover successor starts a fresh deadline.
+   */
+  private readonly idleVisits = new WeakMap<WorkflowEvent, { state: string | number; deadlineMs: number }>();
+
   constructor(
     orchestrator: OrchestratorService,
-    private readonly options: DurableLambdaEventHandlerOptions,
+    private readonly options: DurableLambdaHandlerOptions,
   ) {
     super(orchestrator);
   }
 
-  async run(event: DurableWorkflowEvent, ctx: IDurableContext): Promise<DurableWorkflowResult> {
+  async run(event: DurableWorkflowEvent, ctx: DurableContextLike): Promise<DurableWorkflowResult> {
     if (typeof event.eventId !== 'string' || !event.eventId.trim()) {
       throw new BadRequestException('A stable workflow eventId is required');
     }
 
-    const initialEvent: IWorkflowEvent = {
+    const initialEvent: WorkflowEvent = {
       event: event.initialEvent,
       urn: event.urn,
       eventId: event.eventId,
@@ -116,16 +148,20 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
   }
 
   protected async executeTransit(
-    currentEvent: IWorkflowEvent,
+    currentEvent: WorkflowEvent,
     iteration: number,
-    ctx: IDurableContext,
+    ctx: DurableContextLike,
   ): Promise<TransitResult> {
     // The orchestrator ends the loop: its last budgeted attempt commits the failed state instead of a retry.
     for (let attempt = 0; ; attempt++) {
       const checkpoint = await ctx.step<TransitResult | RetryRequest>(
         `transit:${currentEvent.event}:${iteration}:${attempt}`,
-        () => firstValueFrom(this.orchestrator.transitAttempt({ ...currentEvent, attempt })),
-        NO_STEP_RETRY,
+        async () => {
+          const result = await firstValueFrom(this.orchestrator.transitAttempt({ ...currentEvent, attempt }));
+          // The reading rides in the checkpoint, so every replay counts down the same deadline.
+          return result.status === 'idle' ? { ...result, idleAtMs: Date.now() } : result;
+        },
+        TRANSIT_STEP_RETRY,
       );
 
       if (checkpoint.status !== 'retry') return checkpoint;
@@ -137,34 +173,48 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
 
   protected onFinal(
     result: Extract<TransitResult, { status: 'final' }>,
-    event: IWorkflowEvent,
-    _ctx: IDurableContext,
+    event: WorkflowEvent,
+    _ctx: DurableContextLike,
   ): DurableWorkflowResult {
     return { urn: event.urn, status: 'completed', state: result.state };
   }
 
-  protected onIdle(
-    result: Extract<TransitResult, { status: 'idle' }>,
-    event: IWorkflowEvent,
+  protected async onIdle(
+    result: CheckpointedIdle,
+    event: WorkflowEvent,
     iteration: number,
-    ctx: IDurableContext,
-  ): Promise<IWorkflowEvent> {
-    return this.waitForEvent(`idle:${result.state}:${iteration}`, 'idle', result, event, iteration, ctx);
+    ctx: DurableContextLike,
+  ): Promise<WorkflowEvent> {
+    const { state, timeoutEvent } = result;
+    const timeout = result.timeout ?? DEFAULT_CALLBACK_TIMEOUT;
+    // A checkpoint written before deadlines were tracked has no reading; its clock restarts, as it always did.
+    const idleAtMs = result.idleAtMs ?? Date.now();
+    const earlier = this.idleVisits.get(event);
+    const sameVisit = earlier?.state === state ? earlier : undefined;
+    const deadlineMs = sameVisit?.deadlineMs ?? idleAtMs + durationToMs(timeout);
+    const leftMs = deadlineMs - idleAtMs;
+    if (sameVisit && leftMs <= 0 && timeoutEvent) return timeoutEvent;
+    // The SDK reads a zero timeout as none, so a spent deadline with no timeout event still waits one second.
+    const wait = sameVisit ? { seconds: Math.max(1, Math.ceil(leftMs / 1000)) } : timeout;
+    const next = await this.waitForEvent(`idle:${state}:${iteration}`, 'idle', result, wait, event, iteration, ctx);
+    // A delivered timeout event ends the visit, so one its guard rejects starts a new deadline instead of firing again.
+    if (next !== timeoutEvent) this.idleVisits.set(next, { state, deadlineMs });
+    return next;
   }
 
   protected async onContinued(
     result: Extract<TransitResult, { status: 'continued' }>,
     iteration: number,
-    ctx: IDurableContext,
-  ): Promise<IWorkflowEvent> {
+    ctx: DurableContextLike,
+  ): Promise<WorkflowEvent> {
     return ctx.step(`${result.nextEvent.event}:${iteration}`, async () => result.nextEvent);
   }
 
   protected override async handOff(
     previous: TransitResult,
-    next: IWorkflowEvent,
+    next: WorkflowEvent,
     iteration: number,
-    ctx: IDurableContext,
+    ctx: DurableContextLike,
   ): Promise<DurableWorkflowResult | undefined> {
     const { rollover } = this.options;
     // Hand off only at an external event, where the state is known and no auto-transition chain is cut.
@@ -192,21 +242,30 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
 
   protected onNoTransition(
     result: Extract<TransitResult, { status: 'no_transition' }>,
-    event: IWorkflowEvent,
+    event: WorkflowEvent,
     iteration: number,
-    ctx: IDurableContext,
-  ): Promise<IWorkflowEvent> {
-    return this.waitForEvent(`awaiting:${result.state}:${iteration}`, 'no_transition', result, event, iteration, ctx);
+    ctx: DurableContextLike,
+  ): Promise<WorkflowEvent> {
+    return this.waitForEvent(
+      `awaiting:${result.state}:${iteration}`,
+      'no_transition',
+      result,
+      result.timeout ?? DEFAULT_CALLBACK_TIMEOUT,
+      event,
+      iteration,
+      ctx,
+    );
   }
 
   private async waitForEvent(
     name: string,
     kind: DurableCallbackRegistration['kind'],
     result: Extract<TransitResult, { status: 'idle' | 'no_transition' }>,
-    event: IWorkflowEvent,
+    timeout: Duration,
+    event: WorkflowEvent,
     iteration: number,
-    ctx: IDurableContext,
-  ): Promise<IWorkflowEvent> {
+    ctx: DurableContextLike,
+  ): Promise<WorkflowEvent> {
     const { state } = result;
     let raw: string;
     try {
@@ -216,7 +275,7 @@ class DurableLambdaWorkflowAdapter extends BaseWorkflowAdapter<IDurableContext, 
           ctx.logger.info(`Waiting for an external event at ${kind} state ${state}`, { callbackId });
           await this.options.onCallback?.({ urn: event.urn, state, callbackId, kind });
         },
-        { timeout: result.timeout ?? DEFAULT_CALLBACK_TIMEOUT },
+        { timeout },
       );
     } catch (error) {
       const timeoutEvent = result.status === 'idle' ? result.timeoutEvent : undefined;
@@ -255,15 +314,15 @@ function isCallbackTimeout(error: unknown): boolean {
  * @param withDurableExecution - The `withDurableExecution` function from `@aws/durable-execution-sdk-js`
  * @param options - Hooks such as `onCallback`, which receives each wait's callback ID
  */
-export const DurableLambdaEventHandler = <WrappedHandler>(
+export const createDurableLambdaHandler = <WrappedHandler>(
   app: INestApplicationContext,
   withDurableExecution: WithDurableExecution<WrappedHandler>,
-  options: DurableLambdaEventHandlerOptions = {},
+  options: DurableLambdaHandlerOptions = {},
 ): WrappedHandler => {
   const orchestrator = app.get(OrchestratorService);
   const adapter = new DurableLambdaWorkflowAdapter(orchestrator, options);
 
-  return withDurableExecution(async (event: DurableWorkflowEvent, ctx: IDurableContext) => {
+  return withDurableExecution(async (event: DurableWorkflowEvent, ctx: DurableContextLike) => {
     return adapter.run(event, ctx);
   });
 };

@@ -1,4 +1,4 @@
-import type { IWorkflowEntity, TransitionClaim, TransitionReceipt } from '@/core';
+import type { WorkflowEntity, TransitionClaim, TransitionReceipt } from '@/core';
 import { defer, of, type Observable } from 'rxjs';
 
 type WorkflowRow<T> = {
@@ -12,7 +12,7 @@ type WorkflowRow<T> = {
 export abstract class InMemoryWorkflowEntity<
   T extends { id: string | number },
   StateKey extends keyof T,
-> implements IWorkflowEntity<T, T[StateKey]> {
+> implements WorkflowEntity<T, T[StateKey]> {
   private readonly rows = new Map<string | number, WorkflowRow<T>>();
 
   constructor(private readonly stateKey: StateKey) {}

@@ -15,14 +15,13 @@ export enum RetryStrategy {
  * Configuration for the {@link WithRetry} decorator.
  *
  * Attach to a workflow handler method to enable automatic retries with
- * configurable backoff. Used by adapters (e.g. {@link DurableLambdaEventHandler})
+ * configurable backoff. Used by adapters (e.g. {@link createDurableLambdaHandler})
  * to wrap `orchestrator.transit()` calls.
  *
  * @example
  * ```typescript
  * @OnEvent('order.process')
  * @WithRetry({
- *   handler: 'onProcess',
  *   maxAttempts: 3,
  *   strategy: RetryStrategy.EXPONENTIAL_JITTER,
  *   initialDelay: 500,
@@ -30,9 +29,7 @@ export enum RetryStrategy {
  * async onProcess(@Entity() order: Order) { ... }
  * ```
  */
-export interface IBackoffRetryConfig {
-  /** Name of the handler method this config belongs to. */
-  handler: string;
+export interface BackoffRetryConfig {
   /** Maximum number of attempts (including the initial try). */
   maxAttempts: number;
   /** Backoff strategy. Defaults to `EXPONENTIAL_JITTER`. */
@@ -45,11 +42,4 @@ export interface IBackoffRetryConfig {
   maxDelay?: number;
   /** `true` for full jitter, or a number `0–1` for partial jitter percentage. */
   jitter?: boolean | number;
-}
-
-/**
- * Minimal interface for a retry-capable handler.
- */
-export interface IRetryHandler {
-  execute: () => Promise<void>;
 }

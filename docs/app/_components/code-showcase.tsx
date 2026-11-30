@@ -32,11 +32,11 @@ export class OrderWorkflow {
   {
     label: 'Entity Service',
     lang: 'ts',
-    code: `import type { IWorkflowEntity, TransitionClaim } from 'nestflow-js/core';
+    code: `import type { WorkflowEntity, TransitionClaim } from 'nestflow-js/core';
 import type { Observable } from 'rxjs';
 
 // The storage adapter claims the order before the handler runs.
-interface OrderEntityService extends IWorkflowEntity<Order, OrderState> {
+interface OrderEntityService extends WorkflowEntity<Order, OrderState> {
   claimTransition(
     urn: string | number,
     eventId: string,
@@ -76,13 +76,13 @@ export class OrderService {
     label: 'Lambda',
     lang: 'ts',
     code: `import { NestFactory } from '@nestjs/core';
-import { DurableLambdaEventHandler } from 'nestflow-js/adapter';
+import { createDurableLambdaHandler } from 'nestflow-js/adapter';
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
 import { AppModule } from './app.module';
 
 const app = await NestFactory.createApplicationContext(AppModule);
 
-export const handler = DurableLambdaEventHandler(app, withDurableExecution);
+export const handler = createDurableLambdaHandler(app, withDurableExecution);
 // Automatic checkpoint & replay across Lambda invocations
 // Idle states pause via waitForCallback()
 // Final states end the durable execution`,

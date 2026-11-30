@@ -12,7 +12,7 @@ import {
   timer,
   type Observable,
 } from 'rxjs';
-import type { IWorkflowEvent, OrchestratorService, TransitResult } from '@/core';
+import type { WorkflowEvent, OrchestratorService, TransitResult } from '@/core';
 import { EntityBusyException } from '@/exception/entity-busy.exception';
 import { EntityNotFoundException } from '@/exception/entity-not-found.exception';
 import { NoMatchingTransitionException } from '@/exception/no-matching-transition.exception';
@@ -23,10 +23,13 @@ import { BadRequestException } from '@nestjs/common';
 export class InvalidWorkflowMessageError extends BadRequestException {}
 
 /** `retry`: publish `nextEvent` after `delayMs`, then acknowledge the original. */
-export type WorkflowMessageResult = TransitResult | { status: 'retry'; nextEvent: IWorkflowEvent; delayMs: number };
+export type WorkflowMessageResult = TransitResult | { status: 'retry'; nextEvent: WorkflowEvent; delayMs: number };
 
 // shortcut: fixed deferral policy (1 s doubling to 60 s, 8 deferrals ≈ 3 min), make it an option when a host needs longer.
 const MAX_REDELIVERIES = 8;
+
+// Two non-idle states that point at each other would otherwise loop forever.
+const MAX_CONTINUATIONS = 1000;
 
 /**
  * Process one attempt from a decoded broker message. The producer must supply its stable eventId.
@@ -65,7 +68,7 @@ export function processWorkflowMessage(
   });
 }
 
-function parseMessage(raw: unknown): IWorkflowEvent<unknown> {
+function parseMessage(raw: unknown): WorkflowEvent<unknown> {
   if (!isMessageObject(raw)) throw new InvalidWorkflowMessageError('Expected a workflow event object');
 
   const eventId = Object.hasOwn(raw, 'eventId') ? raw.eventId : undefined;
@@ -112,23 +115,32 @@ function isMessageObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Follow automatic continuations and return at the first terminal state or external-input wait. */
+/** Follow automatic continuations (at most 1000 per call) and return at the first terminal state or external-input wait. */
 export function runInProcess(
   orchestrator: OrchestratorService,
-  event: IWorkflowEvent<unknown>,
+  event: WorkflowEvent<unknown>,
 ): Observable<Exclude<TransitResult, { status: 'continued' }>> {
   return defer(() => attemptInProcess(orchestrator, event)).pipe(
-    expand((result) => (result.status === 'continued' ? attemptInProcess(orchestrator, result.nextEvent) : EMPTY)),
+    // expand's index counts the results so far, which is the continuations already followed.
+    expand((result, followed) => {
+      if (result.status !== 'continued') return EMPTY;
+      if (followed >= MAX_CONTINUATIONS) {
+        return throwError(
+          () =>
+            new Error(
+              `Stopped after ${MAX_CONTINUATIONS} automatic continuations; last event: ${result.nextEvent.event}`,
+            ),
+        );
+      }
+      return attemptInProcess(orchestrator, result.nextEvent);
+    }),
     filter((result) => result.status !== 'continued'),
     take(1),
   );
 }
 
 /** In-process retries wait in memory: there is no broker to hand the next attempt to. */
-function attemptInProcess(
-  orchestrator: OrchestratorService,
-  event: IWorkflowEvent<unknown>,
-): Observable<TransitResult> {
+function attemptInProcess(orchestrator: OrchestratorService, event: WorkflowEvent<unknown>): Observable<TransitResult> {
   return orchestrator
     .transitAttempt(event)
     .pipe(

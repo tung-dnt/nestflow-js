@@ -1,9 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
+import { WORKFLOW_PARAMS } from '../decorators/params.decorator';
 import type {
   Duration,
-  ITransitionEvent,
-  IWorkflowDefinition,
-  IWorkflowEntity,
+  WorkflowTransition,
+  WorkflowDefinition,
+  WorkflowEntity,
   PayloadValidator,
   WorkflowExecution,
 } from '../types';
@@ -11,7 +12,7 @@ import type {
 /**
  * Transition-matching and entity-validation logic for a single workflow event.
  *
- * Created per-request by {@link StateRouterHelperFactory}. Encapsulates the
+ * Created per-request by {@link RouterFactory}. Encapsulates the
  * rules for finding a valid transition, checking conditions, resolving idle
  * states, and building handler arguments from parameter decorators.
  *
@@ -23,8 +24,8 @@ import type {
 export class RouterService<T, Event, State> {
   constructor(
     private readonly event: Event,
-    private readonly entityService: Pick<IWorkflowEntity, 'status'>,
-    private readonly workflowDefinition: IWorkflowDefinition<T, Event, State>,
+    private readonly entityService: Pick<WorkflowEntity, 'status'>,
+    private readonly workflowDefinition: WorkflowDefinition<T, Event, State>,
     private readonly payloadValidator: PayloadValidator | null,
   ) {}
 
@@ -40,11 +41,11 @@ export class RouterService<T, Event, State> {
     entity: T,
     payload: P,
     options?: { skipEventCheck?: boolean },
-  ): { transition: ITransitionEvent<T, Event, State, P> | null; hasEventStateMatch: boolean } {
+  ): { transition: WorkflowTransition<T, Event, State, P> | null; hasEventStateMatch: boolean } {
     const currentStatus = this.entityService.status(entity);
     const skipEventCheck = options?.skipEventCheck === true;
 
-    let firstMatch: ITransitionEvent<T, Event, State, P> | null = null;
+    let firstMatch: WorkflowTransition<T, Event, State, P> | null = null;
     let hasEventStateMatch = false;
     let globalConditionsMet: boolean | undefined;
 
@@ -130,7 +131,7 @@ export class RouterService<T, Event, State> {
     // Metadata is stored on the prototype when decorators are applied
     const prototype = target.constructor?.prototype || target;
     const paramsMeta: Array<{ index: number; type: string; dto?: unknown }> =
-      Reflect.getOwnMetadata('workflow:params', prototype, propertyKey) || [];
+      Reflect.getMetadata(WORKFLOW_PARAMS, prototype, propertyKey) || [];
 
     let args: unknown[] = [];
     if (paramsMeta && paramsMeta.length > 0) {

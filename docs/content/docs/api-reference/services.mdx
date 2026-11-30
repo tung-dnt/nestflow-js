@@ -1,6 +1,6 @@
 ---
 title: Services
-description: Core services provided by the workflow module including OrchestratorService and StateRouterHelperFactory.
+description: Core services provided by the workflow module including OrchestratorService and RouterFactory.
 ---
 
 
@@ -23,17 +23,19 @@ Returns a cold Observable. Each subscription runs one attempt, emits one result 
 ##### Signature
 
 ```typescript
-transit(params: IWorkflowEvent): Observable<TransitResult>
+transit(params: WorkflowEvent): Observable<TransitResult>
 ```
 
-Pass an [`IWorkflowEvent`](/docs/api-reference/interfaces#iworkflowevent) with a stable `eventId`. Subscribing again starts another attempt; a committed event uses its stored receipt instead of executing the handler again. Unsubscribing stops delivery to that observer, not work already started. A handler error commits the failed state and propagates, because `transit()` never retries. The result carries the committed handler's return value as `output`. A replay from a receipt returns the same value.
+Pass an [`WorkflowEvent`](/docs/api-reference/interfaces#workflowevent) with a stable `eventId`. Subscribing again starts another attempt; a committed event uses its stored receipt instead of executing the handler again. Unsubscribing stops delivery to that observer, not work already started. A handler error commits the failed state and propagates, because `transit()` never retries. The result carries the committed handler's return value as `output`. A replay from a receipt returns the same value.
+
+A receipt belongs to one entity, one event name, and one `eventId`. Redelivering an event with the same three values replays its receipt. Sending a different event with the same `eventId` to the entity runs that event. The orchestrator passes `claimTransition(urn, key)` the key `JSON.stringify([event, eventId])`, so an entity service stores receipts under that string, not under the bare event ID. `@EventId()`, history entries, logs, and the IDs derived for continuation and timeout events still use the original `eventId`.
 
 #### `transitAttempt(event)`
 
 Returns a cold Observable for one adapter attempt per subscription. When the handler's `@WithRetry` budget has another attempt after `event.attempt`, a handler error emits a retry request instead of failing the attempt.
 
 ```typescript
-transitAttempt(params: IWorkflowEvent): Observable<TransitResult | RetryRequest>;
+transitAttempt(params: WorkflowEvent): Observable<TransitResult | RetryRequest>;
 
 type RetryRequest = { status: 'retry'; delayMs: number };
 ```
@@ -57,7 +59,7 @@ A delivery system can act on these errors:
 | `StaleTimeoutException` | none | A timeout event arrived after the entity left the idle state it expires. |
 | `RetryExhaustedException` | none | The event's retry budget was spent in an earlier attempt. |
 
-An invalid event ID, or an event ID whose stored history entry names a different event, raises `BadRequestException`. If guards rule out an otherwise matching transition in an idle state, the attempt returns `idle` instead. Validation, guard, storage, and post-commit errors propagate without requesting a retry.
+A blank or missing event ID raises `BadRequestException`. If guards rule out an otherwise matching transition in an idle state, the attempt returns `idle` instead. Validation, guard, storage, and post-commit errors propagate without requesting a retry.
 
 Promise-based callers can subscribe and await the single result with `firstValueFrom`:
 
@@ -80,6 +82,20 @@ Returns a cold Observable that persists a cancellation request when the entity s
 requestCancellation(event: string, urn: string | number, workflow?: string): Observable<boolean>
 ```
 
+### Telemetry
+
+When a `WORKFLOW_TELEMETRY` provider is registered (see [Workflow Module](/docs/api-reference/workflow-module#transition-telemetry)), each attempt reports through `log()` and `trace()`. Every record carries `workflow`, `event`, `attempt`, `urn`, and `eventId`. An event that no workflow handles produces a `trace()` record without these fields. Records never carry payloads or raw errors.
+
+A `trace()` record adds `startedAtMs`, `durationMs`, and an `outcome`: a result status (`final`, `idle`, `continued`, or `no_transition`), `retry`, or `error`. A `log()` record adds a `kind`:
+
+| `kind` | Meaning | Extra fields |
+|--------|---------|--------------|
+| `claim_busy` | Another transition holds the entity's claim. | none |
+| `commit_unconfirmed` | `commit()` failed, so the transition is unconfirmed. | none |
+| `retry_requested` | `transitAttempt()` returned a retry request. | none |
+| `receipt_replayed` | A stored receipt replaced a handler run. | `outcome` |
+| `transition_committed` | The transition was committed. | `from`, `to`, `outcome` |
+
 ### Lifecycle
 
 The service initializes routes on module initialization (`onModuleInit`):
@@ -89,14 +105,16 @@ The service initializes routes on module initialization (`onModuleInit`):
 3. Resolves entity services
 4. Builds route map for event handling
 
-## StateRouterHelperFactory
+Initialization throws when a workflow class is not a singleton: request-scoped, transient-scoped, or injecting a request-scoped provider. Discovery would find an unbuilt prototype, and the handlers would run on nothing.
+
+## RouterFactory
 
 Factory for creating router helpers that assist with state routing logic.
 
 ### Import
 
 ```typescript
-import { StateRouterHelperFactory } from 'nestflow-js/core';
+import { RouterFactory } from 'nestflow-js/core';
 ```
 
 ### Methods
@@ -110,8 +128,8 @@ Creates a new router helper instance.
 ```typescript
 create<T, Event, State>(
 	event: Event,
-	entityService: IWorkflowEntity,
-	workflowDefinition: IWorkflowDefinition<T, Event, State>,
+	entityService: WorkflowEntity,
+	workflowDefinition: WorkflowDefinition<T, Event, State>,
 ): RouterService<T, Event, State>
 ```
 

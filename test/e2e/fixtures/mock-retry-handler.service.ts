@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { IRetryHandler, IBackoffRetryConfig } from '@/core';
+import type { BackoffRetryConfig } from '@/core';
 import { RetryBackoff } from '@/core/utils/retry-backoff';
 
 /**
@@ -7,11 +7,11 @@ import { RetryBackoff } from '@/core/utils/retry-backoff';
  * Tracks retry attempts and delays
  */
 @Injectable()
-export class MockRetryHandler implements IRetryHandler {
+export class MockRetryHandler {
   private retryAttempts: Array<{
     timestamp: number;
     delay: number;
-    config: IBackoffRetryConfig;
+    config: BackoffRetryConfig;
   }> = [];
   private shouldFail = false;
   private failureError: Error | null = null;
@@ -24,7 +24,6 @@ export class MockRetryHandler implements IRetryHandler {
     // Calculate delay based on attempt count
     const attempt = this.retryAttempts.length;
     const config = this.getLastConfig() || {
-      handler: 'default',
       maxAttempts: 3,
       strategy: 'exponential_jitter' as any,
       initialDelay: 1000,
@@ -50,7 +49,7 @@ export class MockRetryHandler implements IRetryHandler {
   /**
    * Get all retry attempts
    */
-  getRetryAttempts(): Array<{ timestamp: number; delay: number; config: IBackoffRetryConfig }> {
+  getRetryAttempts(): Array<{ timestamp: number; delay: number; config: BackoffRetryConfig }> {
     return [...this.retryAttempts];
   }
 
@@ -87,12 +86,12 @@ export class MockRetryHandler implements IRetryHandler {
   /**
    * Set retry config (for testing)
    */
-  private lastConfig: IBackoffRetryConfig | null = null;
-  setLastConfig(config: IBackoffRetryConfig): void {
+  private lastConfig: BackoffRetryConfig | null = null;
+  setLastConfig(config: BackoffRetryConfig): void {
     this.lastConfig = config;
   }
 
-  getLastConfig(): IBackoffRetryConfig | null {
+  getLastConfig(): BackoffRetryConfig | null {
     return this.lastConfig;
   }
 }

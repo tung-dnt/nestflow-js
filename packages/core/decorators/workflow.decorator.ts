@@ -1,4 +1,4 @@
-import type { IWorkflowDefinition } from '@/core';
+import type { WorkflowDefinition } from '@/core';
 
 /** @internal Metadata key for the workflow definition on a class. */
 export const WORKFLOW_DEFINITION_KEY = 'workflow:definition';
@@ -6,7 +6,7 @@ export const WORKFLOW_DEFINITION_KEY = 'workflow:definition';
 /**
  * Class decorator that declares a NestJS class as a workflow.
  *
- * Stores the {@link IWorkflowDefinition} as metadata so the
+ * Stores the {@link WorkflowDefinition} as metadata so the
  * {@link OrchestratorService} can discover it at module init and build
  * the routing table for state transitions.
  *
@@ -31,7 +31,7 @@ export const WORKFLOW_DEFINITION_KEY = 'workflow:definition';
  * export class OrderWorkflow { ... }
  * ```
  */
-export function Workflow<T, Event, State>(definition: IWorkflowDefinition<T, Event, State>) {
+export function Workflow<T, Event, State>(definition: WorkflowDefinition<T, Event, State>) {
   return <T extends { new (...args: any[]): {} }>(instance: T) => {
     Reflect.defineMetadata(WORKFLOW_DEFINITION_KEY, definition, instance);
 

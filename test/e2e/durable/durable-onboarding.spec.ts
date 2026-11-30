@@ -4,7 +4,7 @@ import { Test } from '@nestjs/testing';
 import { withDurableExecution, type DurableLambdaHandler } from '@aws/durable-execution-sdk-js';
 import { LocalDurableTestRunner, WaitingOperationStatus } from '@aws/durable-execution-sdk-js-testing';
 import { WorkflowModule } from '@/core';
-import { DurableLambdaEventHandler } from '@/adapter';
+import { createDurableLambdaHandler } from '@/adapter';
 import type { DurableWorkflowResult } from '@/adapter';
 import {
   ONBOARDING_ENTITY_TOKEN,
@@ -33,7 +33,7 @@ describe('Durable Lambda Adapter — User Onboarding E2E', () => {
     await app.init();
 
     entityService = module.get<UserEntityService>(ONBOARDING_ENTITY_TOKEN);
-    handler = DurableLambdaEventHandler(app, withDurableExecution);
+    handler = createDurableLambdaHandler(app, withDurableExecution);
   });
 
   afterAll(async () => {

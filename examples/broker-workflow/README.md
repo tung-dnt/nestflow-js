@@ -53,10 +53,10 @@ For local development, run `func start` from `examples/broker-workflow` after co
 
 ## Cloud Run and Pub/Sub
 
-Run the example image with `node dist/gcp.js` on a Cloud Run service that requires authentication. Configure `DATABASE_URL`, `PUBSUB_TOPIC`, and `PUBSUB_SUBSCRIPTION` (the full `projects/PROJECT/subscriptions/SUBSCRIPTION` name). Supply Google credentials through the service identity. Cloud Run supplies `PORT`.
+Run the example image with `node dist/gcp.js` on a Cloud Run service that requires authentication. Configure `DATABASE_URL`, `PUBSUB_TOPIC`, `PUBSUB_SUBSCRIPTION` (the full `projects/PROJECT/subscriptions/SUBSCRIPTION` name), and `PUBSUB_DEAD_LETTER_TOPIC`. Supply Google credentials through the service identity. Cloud Run supplies `PORT`.
 
 - Configure a wrapped Pub/Sub push subscription to `POST /pubsub`. Set the OIDC audience to the service URL. Grant its push identity `roles/run.invoker` on the service.
-- Grant the service identity permission to publish to the continuation topic. Attach a dead-letter policy to the subscription and grant the Pub/Sub service agent the [required permissions](https://cloud.google.com/pubsub/docs/dead-letter-topics).
+- Grant the service identity permission to publish to the continuation topic and to the dead-letter topic. The service publishes a push that redelivery cannot fix (undecodable data, an unknown event, an exhausted retry budget) there with a `reason` attribute and then acknowledges it. Attach a dead-letter policy to the subscription and grant the Pub/Sub service agent the [required permissions](https://cloud.google.com/pubsub/docs/dead-letter-topics).
 - Publish the initial event's JSON as the message data. Pub/Sub supplies the base64 push envelope. Do not wrap or encode the event a second time.
 
 Pub/Sub has no per-message delay, so the example holds the push request open until a retry or deferral delay passes and then publishes the delayed copy. A crash during the wait redelivers the original. Set the subscription's acknowledgement deadline above the longest delay, or use Cloud Tasks for longer ones.

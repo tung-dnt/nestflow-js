@@ -35,7 +35,7 @@ Be honest about the boundaries:
 - **Built-in retry** — `@WithRetry` with exponential backoff, jitter, and configurable strategies. `UnretriableException` for permanent failures. ([Retry guide](/docs/recipes/retry-and-error-handling))
 - **Schema-agnostic validation** — `@Payload(schema)` with a pluggable `PayloadValidator`. Use Zod, Joi, class-validator, or anything else. ([Decorators](/docs/api-reference/decorators))
 - **No direct runtime dependencies.** Install the peer dependencies listed in the [quick start](/docs/quick-start#installation). Use subpath exports such as `nestflow-js/core` and `nestflow-js/adapter` to import what you need.
-- **Storage-agnostic** — implement the `IWorkflowEntity` interface with any database: DynamoDB, Prisma, TypeORM, in-memory. ([Interfaces](/docs/api-reference/interfaces))
+- **Storage-agnostic** — implement the `WorkflowEntity` interface with any database: DynamoDB, Prisma, TypeORM, in-memory. ([Interfaces](/docs/api-reference/interfaces))
 
 ## How It Works (30-Second Version)
 

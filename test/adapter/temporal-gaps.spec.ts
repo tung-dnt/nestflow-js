@@ -9,9 +9,10 @@ import {
   createAzureServiceBusAdapter,
   createGcpPubSubAdapter,
   createRabbitMQAdapter,
-  DurableLambdaEventHandler,
+  createDurableLambdaHandler,
   InMemoryWorkflowEntity,
   processWorkflowMessage,
+  runInProcess,
   type DurableWorkflowEvent,
   type DurableWorkflowResult,
   type RabbitMQChannel,
@@ -28,10 +29,11 @@ import {
   WorkflowModule,
   WORKFLOW_HISTORY,
   WORKFLOW_PAYLOAD_CODEC,
-  type IWorkflowEvent,
+  type WorkflowEvent,
   type PayloadCodec,
   type TransitionClaim,
   type TransitionReceipt,
+  type TransitResult,
   type WorkflowExecution,
   type WorkflowHistory,
 } from '@/core';
@@ -83,7 +85,7 @@ async function boot(workflows: Provider[], store = new DocStore(), providers: Pr
   return { app, orchestrator: app.get(OrchestratorService), store };
 }
 
-function docEvent(event: string, eventId = `${event}-1`, extra: Partial<IWorkflowEvent> = {}): IWorkflowEvent {
+function docEvent(event: string, eventId = `${event}-1`, extra: Partial<WorkflowEvent> = {}): WorkflowEvent {
   return { event, urn: 'doc-1', eventId, attempt: 0, payload: {}, ...extra };
 }
 
@@ -149,7 +151,7 @@ class ReviewWorkflow {
   }
 
   @OnEvent('doc.sync')
-  @WithRetry({ handler: 'sync', maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 60_000 })
+  @WithRetry({ maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 60_000 })
   async sync() {
     this.syncs++;
     throw new Error('search index unavailable');
@@ -199,17 +201,21 @@ describe('(e) only permanent rejections skip redelivery', () => {
     await expect(consumeWith(orchestrator)(early.nextEvent)).resolves.toMatchObject({ status: 'final' });
   });
 
-  test('GCP Pub/Sub answers 400 for an unknown event and 204 after deferring an early one', async () => {
+  test('GCP Pub/Sub dead-letters an unknown event and answers 204 after deferring an early one', async () => {
     const { orchestrator, store } = await boot([ReviewWorkflow]);
     await firstValueFrom(store.create());
     const publishDelayed = vi.fn(async () => {});
+    const deadLetter = vi.fn(async () => {});
     const { consumePush } = createGcpPubSubAdapter({
       topic: { publishMessage: vi.fn() },
       subscription,
       consume: consumeWith(orchestrator),
       publishDelayed,
+      deadLetter,
     });
-    await expect(consumePush(push(docEvent('doc.unknown')))).resolves.toBe(400);
+    const unknown = push(docEvent('doc.unknown'));
+    await expect(consumePush(unknown)).resolves.toBe(204);
+    expect(deadLetter).toHaveBeenCalledExactlyOnceWith(unknown, expect.any(UnknownWorkflowEventException));
     await expect(consumePush(push(docEvent('doc.publish')))).resolves.toBe(204);
     expect(publishDelayed).toHaveBeenCalledExactlyOnceWith({ ...docEvent('doc.publish'), redelivery: 1 }, 1000);
   });
@@ -228,6 +234,18 @@ describe('(e) only permanent rejections skip redelivery', () => {
     const message = docEvent('doc.unknown');
     await expect(trigger.handler(message)).resolves.toBeUndefined();
     expect(deadLetter).toHaveBeenCalledExactlyOnceWith(message, expect.any(UnknownWorkflowEventException));
+  });
+});
+
+describe('runInProcess bounds automatic continuation', () => {
+  test('stops with an error naming the last event when two states keep continuing', async () => {
+    const next = docEvent('doc.loop');
+    const transitAttempt = vi.fn(() => of<TransitResult>({ status: 'continued', nextEvent: next }));
+    const orchestrator = { transitAttempt } as unknown as OrchestratorService;
+    await expect(firstValueFrom(runInProcess(orchestrator, next))).rejects.toThrow(
+      /1000 automatic continuations.*doc\.loop/,
+    );
+    expect(transitAttempt).toHaveBeenCalledTimes(1001);
   });
 });
 
@@ -329,7 +347,7 @@ describe('(b) lease renewal and handler timeout', () => {
     }
 
     @OnEvent('doc.stall', { timeout: { seconds: 0.05 } })
-    @WithRetry({ handler: 'stall', maxAttempts: 2, strategy: RetryStrategy.FIXED, initialDelay: 1 })
+    @WithRetry({ maxAttempts: 2, strategy: RetryStrategy.FIXED, initialDelay: 1 })
     async stall(@Execution() { signal }: WorkflowExecution) {
       const { promise, resolve } = Promise.withResolvers<void>();
       signal.addEventListener('abort', () => resolve(), { once: true });
@@ -426,7 +444,7 @@ describe('(c) idle timeouts drive transitions', () => {
     const { app, store } = await boot([ApprovalWorkflow]);
     await firstValueFrom(store.create());
     const ctx = new MockDurableContext();
-    const running = DurableLambdaEventHandler(app, mockWithDurableExecution)(
+    const running = createDurableLambdaHandler(app, mockWithDurableExecution)(
       { urn: 'doc-1', eventId: 'start-1', initialEvent: 'doc.request' },
       ctx,
     );
@@ -479,7 +497,7 @@ describe('(c) idle timeouts drive transitions', () => {
     const { consumeOne, publishDelayed, channel } = rabbit(docEvent('doc.request'), consumeWith(orchestrator));
     await consumeOne();
     expect(channel.ack).toHaveBeenCalledOnce();
-    const [[timeoutEvent, delayMs]] = publishDelayed.mock.calls as unknown as [[IWorkflowEvent, number]];
+    const [[timeoutEvent, delayMs]] = publishDelayed.mock.calls as unknown as [[WorkflowEvent, number]];
     return { orchestrator, store, timeoutEvent, delayMs, workflow: app.get(ApprovalWorkflow) };
   }
 
@@ -521,7 +539,7 @@ describe('(d) Durable callbackId is routable', () => {
     await firstValueFrom(store.create());
     const onCallback = vi.fn(async () => {});
     const ctx = new MockDurableContext();
-    const handler = DurableLambdaEventHandler(app, mockWithDurableExecution, { onCallback });
+    const handler = createDurableLambdaHandler(app, mockWithDurableExecution, { onCallback });
     const running = handler({ urn: 'doc-1', eventId: 'start-1', initialEvent }, ctx);
 
     await ctx.waitUntilCallbackRegistered(wait);
@@ -708,7 +726,7 @@ describe('Durable adapter on the AWS local runner', () => {
     const { app, store } = await boot([ExpiringReview]);
     await firstValueFrom(store.create());
     const runner = new LocalDurableTestRunner<DurableWorkflowResult>({
-      handlerFunction: DurableLambdaEventHandler(app, withDurableExecution),
+      handlerFunction: createDurableLambdaHandler(app, withDurableExecution),
     });
     const execution = await runner.run({ payload: { urn: 'doc-1', eventId: 'start-1', initialEvent: 'doc.submit' } });
     expect(execution.getResult()).toEqual({ urn: 'doc-1', status: 'completed', state: 'expired' });
@@ -718,7 +736,7 @@ describe('Durable adapter on the AWS local runner', () => {
     const { app, store } = await boot([ReviewWorkflow]);
     await firstValueFrom(store.create());
     const runner = new LocalDurableTestRunner<DurableWorkflowResult>({
-      handlerFunction: DurableLambdaEventHandler(app, withDurableExecution),
+      handlerFunction: createDurableLambdaHandler(app, withDurableExecution),
     });
     const wait = runner.getOperation('idle:review:0');
     const running = runner.run({ payload: { urn: 'doc-1', eventId: 'start-1', initialEvent: 'doc.submit' } });
@@ -766,7 +784,9 @@ describe('(h) long-lived Durable entities', () => {
     const { app, store } = await boot([NotebookWorkflow]);
     await firstValueFrom(store.create());
     const start = vi.fn(async () => {});
-    const handler = DurableLambdaEventHandler(app, mockWithDurableExecution, { rollover: { maxIterations: 2, start } });
+    const handler = createDurableLambdaHandler(app, mockWithDurableExecution, {
+      rollover: { maxIterations: 2, start },
+    });
 
     const first = new MockDurableContext();
     const running = handler({ urn: 'doc-1', eventId: 'open-1', initialEvent: 'doc.open' }, first);
@@ -868,6 +888,7 @@ describe('(i)/(j) receipts at rest', () => {
     expect(store.pruneReceipts(windowStart)).toBe(1);
     await expect(firstValueFrom(orchestrator.transit(recent))).resolves.toEqual(committed);
     expect(app.get(IntakeWorkflow).triages).toBe(2);
-    await expect(firstValueFrom(store.claimTransition('old', 'old-1'))).resolves.toMatchObject({ kind: 'acquired' });
+    const prunedKey = JSON.stringify(['doc.triage', 'old-1']);
+    await expect(firstValueFrom(store.claimTransition('old', prunedKey))).resolves.toMatchObject({ kind: 'acquired' });
   });
 });

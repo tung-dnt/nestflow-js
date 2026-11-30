@@ -22,7 +22,7 @@ Define business state and transitions. Keep your entities in a storage backend t
 This version requires NestJS 12 and Node.js 22.12 or later. See the [NestJS 12 migration guide](https://docs.nestjs.com/migration-guide).
 
 ```bash
-pnpm add nestflow-js @nestjs/common@12 @nestjs/core@12 class-transformer@^0.5.1 class-validator@^0.14.2 reflect-metadata@^0.2.0 rxjs@^7.8.0
+pnpm add nestflow-js @nestjs/common@12 @nestjs/core@12 reflect-metadata@^0.2.0 rxjs@^7.8.0
 ```
 
 The TypeScript examples use ESM (`"type": "module"` in `package.json` and `"module": "NodeNext"` in `tsconfig.json`). Enable `experimentalDecorators` and `emitDecoratorMetadata` in `tsconfig.json`.
@@ -91,7 +91,7 @@ export class OrderWorkflow {
 
 ### 3. Implement the entity service
 
-Implement [`IWorkflowEntity`](https://tung-dnt.github.io/nestflow-js/docs/api-reference/interfaces#iworkflowentity) for your storage backend. The orchestrator calls `claimTransition(urn, eventId)` to obtain an exclusive claim or recover a committed receipt. Use the [DynamoDB entity service](examples/lambda-order-state-machine/src/order/order-entity.service.ts) as a working reference.
+Implement [`WorkflowEntity`](https://nestflow.organit.dev/docs/api-reference/interfaces#workflowentity) for your storage backend. The orchestrator calls `claimTransition(urn, receiptKey)` to obtain an exclusive claim or recover a committed receipt. Use the [DynamoDB entity service](examples/lambda-order-state-machine/src/order/order-entity.service.ts) as a working reference.
 
 ### 4. Register the Module
 
@@ -114,14 +114,14 @@ import { OrderEntityService } from './order-entity.service.js';
 export class OrderModule {}
 ```
 
-To validate `@Payload(schema)`, install the plugin for your schema library and register its exported function as `payloadValidator`. For example, install `@nestflow-js/validator-zod` and `zod`, then set `payloadValidator: zodPayloadValidator`. See the [four validator plugins](docs/content/docs/api-reference/interfaces.mdx#payloadvalidator).
+To validate `@Payload(schema)`, set `payloadValidator: standardSchemaPayloadValidator` (exported from `nestflow-js/core`) for Zod 4, Valibot 1, and ArkType 2 schemas. For Joi, install `@nestflow-js/validator-joi` and `joi`, then set `payloadValidator: joiPayloadValidator`. See the [PayloadValidator reference](docs/content/docs/api-reference/interfaces.mdx#payloadvalidator).
 
 ## Migrating to transition claims
 
 This is a breaking change. Upgrade event producers and entity services together.
 
-1. Implement `claimTransition(urn, eventId)`. Commit the entity state and receipt atomically, under the current lease token. Do not implement claims by calling `load()` and `update()` separately.
-2. Supply a non-empty `eventId` for every `IWorkflowEvent` and initial `DurableWorkflowEvent`. Keep it unchanged across retries and redeliveries. Never use the same ID for different events on the same entity. Durable callback bodies still contain `{ event, payload }`. The adapter derives their IDs.
+1. Implement `claimTransition(urn, receiptKey)`. The key is an opaque string derived from the event name and event ID. Commit the entity state and receipt atomically, under the current lease token. Do not implement claims as a separate load and update.
+2. Supply a non-empty `eventId` for every `WorkflowEvent` and initial `DurableWorkflowEvent`. Keep it unchanged across retries and redeliveries. Never use the same ID for different events on the same entity. Durable callback bodies still contain `{ event, payload }`. The adapter derives their IDs.
 3. Requeue a busy event with the same ID after backoff. The orchestrator raises `EntityBusyException` (HTTP 409). The broker adapters do this for you. The Durable Lambda adapter does not treat a conflict, validation error, guard error, storage error, or post-commit error as a handler retry.
 4. Keep guards pure. Persist only serializable entity snapshots and handler output that are safe to store. Use `@EventId()` with the entity ID to deduplicate downstream side effects. A crash before commit can rerun the handler after the lease expires. Receipts deduplicate committed transitions and do not guarantee exactly-once side effects.
 5. Await `firstValueFrom(orchestrator.transit(event))` for a single attempt. A retry-aware custom adapter subscribes to `transitAttempt(event)` and schedules another attempt after `delayMs` only if it emits `{ status: 'retry', delayMs }`.
@@ -139,14 +139,14 @@ Before you deploy the Durable Lambda replay changes, drain executions started on
 
 ## Documentation
 
-📚 **[Full Documentation](https://tung-dnt.github.io/nestflow-js/)**
+📚 **[Full Documentation](https://nestflow.organit.dev/)**
 
-- [Quick Start](https://tung-dnt.github.io/nestflow-js/docs/quick-start)
+- [Quick Start](https://nestflow.organit.dev/docs/quick-start)
 - [Choose a deployment architecture](https://nestflow.organit.dev/docs/deployment-architecture)
-- [Workflow Definition](https://tung-dnt.github.io/nestflow-js/docs/concepts/workflow-definition)
-- [Durable Lambda Adapter](https://tung-dnt.github.io/nestflow-js/docs/plugins/durable-lambda)
-- [API Reference](https://tung-dnt.github.io/nestflow-js/docs/api-reference/workflow-module)
-- [Examples](https://tung-dnt.github.io/nestflow-js/docs/examples/lambda-order-state-machine)
+- [Workflow Definition](https://nestflow.organit.dev/docs/concepts/workflow-definition)
+- [Durable Lambda Adapter](https://nestflow.organit.dev/docs/plugins/durable-lambda)
+- [API Reference](https://nestflow.organit.dev/docs/api-reference/workflow-module)
+- [Examples](https://nestflow.organit.dev/docs/examples/lambda-order-state-machine)
 
 ## Package Structure
 
@@ -154,7 +154,7 @@ The library is organized into tree-shakable subpath exports:
 
 ```
 nestflow-js/
-├── core          # Core workflow engine (decorators, services, types, IWorkflowEvent)
+├── core          # Core workflow engine (decorators, services, types, WorkflowEvent)
 ├── adapter       # In-process, broker, and Durable Lambda adapters
 └── exception     # Custom exception types
 ```
@@ -163,10 +163,10 @@ nestflow-js/
 
 ```typescript
 // Core workflow engine
-import { WorkflowModule, type IWorkflowEvent } from 'nestflow-js/core';
+import { WorkflowModule, type WorkflowEvent } from 'nestflow-js/core';
 
 // Choose the execution model for your deployment.
-import { runInProcess, processWorkflowMessage, DurableLambdaEventHandler } from 'nestflow-js/adapter';
+import { runInProcess, processWorkflowMessage, createDurableLambdaHandler } from 'nestflow-js/adapter';
 
 // Exceptions
 import { UnretriableException } from 'nestflow-js/exception';
@@ -181,8 +181,8 @@ This ensures minimal bundle sizes and faster cold starts in serverless environme
 ```typescript
 type TransitResult =
   | { status: 'final'; state: string | number; output?: unknown }
-  | { status: 'idle'; state: string | number; timeout?: Duration; output?: unknown; timeoutEvent?: IWorkflowEvent }
-  | { status: 'continued'; nextEvent: IWorkflowEvent }
+  | { status: 'idle'; state: string | number; timeout?: Duration; output?: unknown; timeoutEvent?: WorkflowEvent }
+  | { status: 'continued'; nextEvent: WorkflowEvent }
   | { status: 'no_transition'; state: string | number; timeout?: Duration; output?: unknown };
 ```
 
@@ -195,7 +195,7 @@ type TransitResult =
 
 ## Custom Adapters
 
-Extend `BaseWorkflowAdapter` to dispatch `TransitResult` variants in a loop. Implement `executeTransit()` for your runtime and return the orchestrator's `nextEvent` unchanged when the result is `continued`. See the [adapter reference](https://tung-dnt.github.io/nestflow-js/docs/api-reference/adapters) for hook signatures and retry rules.
+Extend `BaseWorkflowAdapter` to dispatch `TransitResult` variants in a loop. Implement `executeTransit()` for your runtime and return the orchestrator's `nextEvent` unchanged when the result is `continued`. See the [adapter reference](https://nestflow.organit.dev/docs/api-reference/adapters) for hook signatures and retry rules.
 
 ## Examples
 
@@ -231,12 +231,12 @@ Transitions define how entities move from one state to another, triggered by eve
 
 ### Events
 
-Events trigger state transitions. Pass an [`IWorkflowEvent`](https://tung-dnt.github.io/nestflow-js/docs/api-reference/interfaces#iworkflowevent) to the orchestrator:
+Events trigger state transitions. Pass an [`WorkflowEvent`](https://nestflow.organit.dev/docs/api-reference/interfaces#workflowevent) to the orchestrator:
 
 ```typescript
-import type { IWorkflowEvent } from 'nestflow-js/core';
+import type { WorkflowEvent } from 'nestflow-js/core';
 
-const event: IWorkflowEvent = {
+const event: WorkflowEvent = {
 	event: 'order.submit',
 	urn: 'order-123',
 	eventId: 'submit-command-456',
@@ -248,13 +248,13 @@ In production, use the ID of the logical command or delivery instead of a consta
 
 ## AWS Lambda Integration
 
-The built-in `DurableLambdaEventHandler` runs the workflow across Lambda invocations with [AWS Lambda Durable Functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html).
+The built-in `createDurableLambdaHandler` runs the workflow across Lambda invocations with [AWS Lambda Durable Functions](https://docs.aws.amazon.com/lambda/latest/dg/durable-functions.html).
 
 - Completed Durable steps return their checkpointed results on replay.
 - Idle states wait for an external event through `waitForCallback()`. With `onTimeout`, a timed-out wait delivers the timeout event instead of failing.
 - A final result ends the execution. With `rollover`, a long-lived entity moves to a fresh execution after `maxIterations` loop iterations.
 
-Send `{ urn, initialEvent, eventId, payload?, workflow? }` to start an execution. Set `workflow` only when several workflows handle `initialEvent`. Pass `onCallback` to store each callback ID. The adapter does not use SDK automatic retries for transit steps. It schedules another attempt only when the orchestrator returns `{ status: 'retry', delayMs }`.
+Send `{ urn, initialEvent, eventId, payload?, workflow? }` to start an execution. Set `workflow` only when several workflows handle `initialEvent`. Pass `onCallback` to store each callback ID. The adapter schedules another handler attempt only when the orchestrator returns `{ status: 'retry', delayMs }`. The SDK retries a transit step only for a busy claim.
 
 Install the AWS Durable Execution SDK before building the handler:
 
@@ -265,13 +265,13 @@ pnpm add @aws/durable-execution-sdk-js
 ```typescript
 import { withDurableExecution } from '@aws/durable-execution-sdk-js';
 import { NestFactory } from '@nestjs/core';
-import { DurableLambdaEventHandler } from 'nestflow-js/adapter';
+import { createDurableLambdaHandler } from 'nestflow-js/adapter';
 import { OrderModule } from './order.module.js';
 
 const app = await NestFactory.createApplicationContext(OrderModule);
 await app.init();
 
-export const handler = DurableLambdaEventHandler(app, withDurableExecution);
+export const handler = createDurableLambdaHandler(app, withDurableExecution);
 ```
 
 ## Contributing
@@ -296,7 +296,7 @@ This project is licensed under the MIT License - see the [LICENSE](https://githu
 
 ## Support
 
-- 📖 [Documentation](https://tung-dnt.github.io/nestflow-js/)
+- 📖 [Documentation](https://nestflow.organit.dev/)
 - 🐛 [Issue Tracker](https://github.com/tung-dnt/nestflow-js/issues)
 - 💬 [Discussions](https://github.com/tung-dnt/nestflow-js/discussions)
 

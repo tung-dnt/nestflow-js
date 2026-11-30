@@ -1,19 +1,9 @@
-import type { Duration, IBackoffRetryConfig, ITransitionEvent, IWorkflowEntity, OrchestratorService } from '@/core';
+import type { Duration, BackoffRetryConfig, WorkflowTransition, WorkflowEntity, OrchestratorService } from '@/core';
 import type { Logger } from '@nestjs/common';
 
 /**
- * Defines the structure of a workflow definition, which includes the following properties:
- * - `FinalStates`: An array of states that represent the final states of the workflow.
- * - `IdleStates`: An array of states that represent the idle states of the workflow.
- * - `FailedState`: The state that represents a failed state in the workflow.
- * - `Transitions`: An array of transition events that define the allowed transitions between states.
- * - `Fallback`: An optional function that can be used as a fallback when a transition event is not defined.
- * - `Conditions`: An optional array of condition functions.
- * - `Entity`: An optional entity service or configuration for loading/updating entities.
- */
-/**
  * An idle state entry — either a bare state value or a state with a per-state
- * callback timeout that overrides {@link IWorkflowDefinition.defaultCallbackTimeout}.
+ * callback timeout that overrides {@link WorkflowDefinition.defaultCallbackTimeout}.
  * `onTimeout` names the event delivered when the wait times out; a transition must accept it from `state`.
  */
 export type IdleStateEntry<State, Event = string> = State | { state: State; timeout?: Duration; onTimeout?: Event };
@@ -41,7 +31,7 @@ export type IdleStateEntry<State, Event = string> = State | { state: State; time
  * })
  * ```
  */
-export interface IWorkflowDefinition<T, Event, State> {
+export interface WorkflowDefinition<T, Event, State> {
   /** Human-readable workflow name (used in logs). */
   name: string;
   /**
@@ -64,11 +54,11 @@ export interface IWorkflowDefinition<T, Event, State> {
    */
   defaultCallbackTimeout?: Duration;
   /** Allowed transitions between states, guarded by optional conditions. */
-  transitions: ITransitionEvent<T, Event, State, any>[];
+  transitions: WorkflowTransition<T, Event, State, any>[];
   /** Global conditions evaluated on every transition in this workflow. */
   conditions?: (<P>(entity: T, payload?: P | T | object | string) => boolean)[];
   /**
-   * NestJS injection token for the {@link IWorkflowEntity} service that
+   * NestJS injection token for the {@link WorkflowEntity} service that
    * handles persistence for this workflow's entities.
    */
   entityService: string;
@@ -84,15 +74,15 @@ export interface IWorkflowDefinition<T, Event, State> {
  * initialisation. Maps an event name to everything needed to execute a transition.
  * @internal
  */
-export interface IWorkflowDefaultRoute {
+export interface WorkflowRoute {
   instance: object;
-  definition: IWorkflowDefinition<unknown, string, string | number>;
+  definition: WorkflowDefinition<unknown, string, string | number>;
   version: number;
   handlerName: string;
   handler: (...payload: unknown[]) => Promise<unknown>;
-  defaultHandler?: TDefaultHandler<unknown>;
-  entityService: IWorkflowEntity;
-  retryConfig?: IBackoffRetryConfig;
+  defaultHandler?: DefaultHandler<unknown>;
+  entityService: WorkflowEntity;
+  retryConfig?: BackoffRetryConfig;
   timeout?: Duration;
   logger: Logger;
   /** The orchestrator of the registration that provides the workflow; it holds that registration's payload validator, telemetry and history. */
@@ -104,7 +94,7 @@ export interface IWorkflowDefaultRoute {
  * Stored on the workflow class via `Reflect.defineMetadata`.
  * @internal
  */
-export interface IWorkflowHandler {
+export interface WorkflowHandler {
   /** The event name this handler responds to. */
   event: string;
   /** The method name on the workflow class. */
@@ -119,7 +109,7 @@ export interface IWorkflowHandler {
  * Signature for the fallback handler registered with {@link OnDefault}.
  * Invoked when no transition matches the incoming event.
  */
-export type TDefaultHandler<T, Event = string> = <P>(
+export type DefaultHandler<T, Event = string> = <P>(
   entity: T,
   event: Event,
   payload?: P | T | object | string,

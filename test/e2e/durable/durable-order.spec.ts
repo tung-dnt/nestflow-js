@@ -1,10 +1,11 @@
-import { firstValueFrom, map, throwError } from 'rxjs';
+import { firstValueFrom, map, of, throwError } from 'rxjs';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vite-plus/test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Test } from '@nestjs/testing';
 import { withDurableExecution, type DurableLambdaHandler } from '@aws/durable-execution-sdk-js';
 import { LocalDurableTestRunner, WaitingOperationStatus } from '@aws/durable-execution-sdk-js-testing';
 import { EventId, OnEvent, RetryStrategy, WithRetry, Workflow, WorkflowModule } from '@/core';
-import { DurableLambdaEventHandler } from '@/adapter';
+import { createDurableLambdaHandler } from '@/adapter';
 import type { DurableWorkflowResult } from '@/adapter';
 import { OrderWorkflow, OrderEvent, ORDER_ENTITY_TOKEN } from '../workflows/order-processing/order.workflow';
 import { OrderEntityService, OrderState, type Order } from '../workflows/order-processing/order.entity';
@@ -23,7 +24,7 @@ describe('Durable Lambda Adapter — Order Workflow E2E', () => {
   })
   class RetryingOrderWorkflow {
     @OnEvent(retryEvent)
-    @WithRetry({ handler: 'ship', maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 1000 })
+    @WithRetry({ maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 1000 })
     async ship(@EventId() eventId: string) {
       attemptedEventIds.push(eventId);
       throw new Error('Shipping service unavailable');
@@ -46,7 +47,7 @@ describe('Durable Lambda Adapter — Order Workflow E2E', () => {
     await app.init();
 
     entityService = module.get<OrderEntityService>(ORDER_ENTITY_TOKEN);
-    handler = DurableLambdaEventHandler(app, withDurableExecution);
+    handler = createDurableLambdaHandler(app, withDurableExecution);
   });
 
   afterAll(async () => {
@@ -138,6 +139,42 @@ describe('Durable Lambda Adapter — Order Workflow E2E', () => {
         status: 'completed',
         state: OrderState.SHIPPED,
       });
+    });
+
+    test('waits only for the time left when a guard rejects a callback', async () => {
+      const order = await firstValueFrom(entityService.create());
+      order.items = [{ name: 'Widget', quantity: 1, price: 10 }];
+      await firstValueFrom(entityService.update(order, OrderState.PENDING));
+
+      const runner = new LocalDurableTestRunner<DurableWorkflowResult>({ handlerFunction: handler });
+      const firstWait = runner.getOperation(`idle:${OrderState.PENDING}:0`);
+      const secondWait = runner.getOperation(`idle:${OrderState.PENDING}:1`);
+      const awaitingCallback = runner.getOperation(`awaiting:${OrderState.PROCESSING}:2`);
+      const executionPromise = runner.run({
+        payload: {
+          urn: order.id,
+          eventId: `${order.id}:created`,
+          initialEvent: OrderEvent.CREATED,
+          payload: { approved: false },
+        },
+      });
+
+      // The callback timeout counts whole seconds, so let one pass before the guard rejects a callback.
+      await firstWait.waitForData(WaitingOperationStatus.SUBMITTED);
+      await sleep(1100);
+      await firstWait.sendCallbackSuccess(JSON.stringify({ event: OrderEvent.CREATED, payload: { approved: false } }));
+      await secondWait.waitForData(WaitingOperationStatus.SUBMITTED);
+      await secondWait.sendCallbackSuccess(JSON.stringify({ event: OrderEvent.CREATED, payload: { approved: true } }));
+      await awaitingCallback.waitForData(WaitingOperationStatus.SUBMITTED);
+      await awaitingCallback.sendCallbackSuccess(JSON.stringify({ event: OrderEvent.PROCESSING, payload: {} }));
+
+      const execution = await executionPromise;
+
+      expect(execution.getStatus()).toBe('SUCCEEDED');
+      const [firstTimeout, secondTimeout] = execution
+        .getHistoryEvents()
+        .flatMap((event) => event.CallbackStartedDetails?.Timeout ?? []);
+      expect(secondTimeout).toBeLessThan(firstTimeout);
     });
 
     test('keeps distinct callbacks separate when two executions receive the same initial delivery', async () => {
@@ -256,6 +293,48 @@ describe('Durable Lambda Adapter — Order Workflow E2E', () => {
         expect(await firstValueFrom(entityService.load(order.id))).toMatchObject({ status: OrderState.PENDING });
       } finally {
         claimSpy.mockRestore();
+      }
+    });
+
+    test('retries a busy claim after the delay the AWS SDK checkpoints', async () => {
+      const order = await firstValueFrom(entityService.create());
+      const busy = vi.spyOn(entityService, 'claimTransition').mockReturnValueOnce(of({ kind: 'busy' as const }));
+
+      try {
+        const runner = new LocalDurableTestRunner<DurableWorkflowResult>({ handlerFunction: handler });
+        const execution = await runner.run({
+          payload: { urn: order.id, eventId: `${order.id}:cancelled`, initialEvent: OrderEvent.CANCELLED },
+        });
+
+        expect(execution.getStatus()).toBe('SUCCEEDED');
+        expect(execution.getResult()).toEqual({ urn: order.id, status: 'completed', state: OrderState.CANCELLED });
+        const delays = execution
+          .getHistoryEvents()
+          .flatMap((event) => event.StepFailedDetails?.RetryDetails?.NextAttemptDelaySeconds ?? []);
+        expect(delays).toEqual([1]);
+      } finally {
+        busy.mockRestore();
+      }
+    });
+
+    test('gives up on a claim that stays busy after the documented backoff', async () => {
+      const order = await firstValueFrom(entityService.create());
+      const busy = vi.spyOn(entityService, 'claimTransition').mockReturnValue(of({ kind: 'busy' as const }));
+
+      try {
+        const runner = new LocalDurableTestRunner<DurableWorkflowResult>({ handlerFunction: handler });
+        const execution = await runner.run({
+          payload: { urn: order.id, eventId: `${order.id}:cancelled`, initialEvent: OrderEvent.CANCELLED },
+        });
+
+        expect(execution.getStatus()).toBe('FAILED');
+        expect(execution.getError().errorMessage).toContain('already has a transition in progress');
+        const delays = execution
+          .getHistoryEvents()
+          .flatMap((event) => event.StepFailedDetails?.RetryDetails?.NextAttemptDelaySeconds ?? []);
+        expect(delays).toEqual([1, 2, 4, 8, 16, 32]);
+      } finally {
+        busy.mockRestore();
       }
     });
   });

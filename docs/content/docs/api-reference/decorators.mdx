@@ -11,7 +11,7 @@ Marks a class as a workflow definition.
 ### Signature
 
 ```typescript
-@Workflow<T, Event, State>(definition: IWorkflowDefinition<T, Event, State>)
+@Workflow<T, Event, State>(definition: WorkflowDefinition<T, Event, State>)
 ```
 
 ### Parameters
@@ -80,7 +80,7 @@ async onSubmit(@Entity() entity: Order, @Payload() data: any) {
 
 ## @OnDefault
 
-Defines a fallback for a known event with no valid transition. It does not run for unknown events or when guards block an otherwise matching transition in an idle state.
+Defines a fallback for a known event with no valid transition. It does not run for unknown events or when guards block an otherwise matching transition in an idle state. Broker adapters may defer an unmatched event and redeliver it, so the fallback can run once per delivery: keep it idempotent.
 
 ### Signature
 
@@ -147,7 +147,7 @@ async onSubmit(
 
 ## @EventId
 
-Injects `IWorkflowEvent.eventId` as a `string`. The ID stays the same across retry attempts and redeliveries. Pair the ID with the entity ID when the downstream idempotency key must be unique across entities.
+Injects `WorkflowEvent.eventId` as a `string`. The ID stays the same across retry attempts and redeliveries. Pair the ID with the entity ID when the downstream idempotency key must be unique across entities.
 
 ```typescript
 @EventId()
@@ -183,13 +183,12 @@ import { WithRetry, RetryStrategy } from 'nestflow-js/core';
 ### Signature
 
 ```typescript
-@WithRetry(config: IBackoffRetryConfig)
+@WithRetry(config: BackoffRetryConfig)
 ```
 
 ### Parameters
 
 - `config`: Retry configuration object:
-  - `handler`: Name of the handler method (required)
   - `maxAttempts`: Positive safe integer. Maximum total attempts, including the initial attempt.
   - `strategy?`: Backoff strategy (`RetryStrategy.FIXED` | `RetryStrategy.EXPONENTIAL` | `RetryStrategy.EXPONENTIAL_JITTER`). Defaults to `RetryStrategy.EXPONENTIAL_JITTER`
   - `initialDelay?`: Base delay in milliseconds (default 1000)
@@ -202,7 +201,6 @@ import { WithRetry, RetryStrategy } from 'nestflow-js/core';
 ```typescript
 @OnEvent('order.payment')
 @WithRetry({
-  handler: 'processPayment',
   maxAttempts: 3,
   strategy: RetryStrategy.EXPONENTIAL,
   initialDelay: 1000,
@@ -235,7 +233,7 @@ async processPayment(@Entity() entity: Order) {
 })
 export class OrderWorkflow {
   @OnEvent('order.submit')
-  @WithRetry({ handler: 'onSubmit', maxAttempts: 3, strategy: RetryStrategy.EXPONENTIAL })
+  @WithRetry({ maxAttempts: 3, strategy: RetryStrategy.EXPONENTIAL })
   async onSubmit(
     @Entity() entity: Order,
     @Payload(SubmitOrderDto) data: SubmitOrderDto

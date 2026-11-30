@@ -73,15 +73,14 @@ Validate incoming event payloads before your handler executes. NestflowJS accept
 Provide a `payloadValidator` function when registering the module:
 
 ```typescript
-import { WorkflowModule } from 'nestflow-js/core';
-import { zodPayloadValidator } from '@nestflow-js/validator-zod';
+import { WorkflowModule, standardSchemaPayloadValidator } from 'nestflow-js/core';
 
 @Module({
   imports: [
     WorkflowModule.register({
       entities: [{ provide: 'entity.payment', useClass: PaymentEntityService }],
       workflows: [PaymentWorkflow],
-      payloadValidator: zodPayloadValidator,
+      payloadValidator: standardSchemaPayloadValidator,
     }),
   ],
 })
@@ -123,7 +122,6 @@ For custom retry logic outside of `@WithRetry`, use the `RetryBackoff` utility d
 import { RetryBackoff, RetryStrategy } from 'nestflow-js/core';
 
 const delay = RetryBackoff.calculateDelay(attempt, {
-  handler: 'myHandler',
   maxAttempts: 5,
   strategy: RetryStrategy.EXPONENTIAL_JITTER,
   initialDelay: 1000,
@@ -131,14 +129,11 @@ const delay = RetryBackoff.calculateDelay(attempt, {
   maxDelay: 30000,
   jitter: true,
 });
-
-// Alternative: decorrelated jitter
-const nextDelay = RetryBackoff.decorrelatedJitter(previousDelay, 1000, 30000);
 ```
 
 ## Related
 
 - [@WithRetry decorator](/docs/api-reference/decorators#withretry)
-- [IBackoffRetryConfig interface](/docs/api-reference/interfaces#ibackoffretryconfig)
+- [BackoffRetryConfig interface](/docs/api-reference/interfaces#backoffretryconfig)
 - [Payment with Retry example](/docs/examples/payment-with-retry)
 - [Adapters API](/docs/api-reference/adapters)

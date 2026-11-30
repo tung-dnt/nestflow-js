@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { IWorkflowEvent } from '@/core';
+import type { WorkflowEvent } from '@/core';
 import {
   deliverWorkflowMessage,
   isPermanentDeliveryError,
@@ -35,7 +35,7 @@ export interface RabbitMQAdapterOptions<Delivery extends RabbitMQDelivery> {
 }
 
 export interface RabbitMQAdapter {
-  publish: (event: IWorkflowEvent<unknown>) => Promise<void>;
+  publish: (event: WorkflowEvent<unknown>) => Promise<void>;
   consumeOne: () => Promise<boolean>;
 }
 
@@ -52,7 +52,7 @@ export function createRabbitMQAdapter<Delivery extends RabbitMQDelivery>({
     if (typeof correlationId === 'string') pending.get(correlationId)?.();
   });
 
-  async function publish(event: IWorkflowEvent<unknown>): Promise<void> {
+  async function publish(event: WorkflowEvent<unknown>): Promise<void> {
     const body = Buffer.from(JSON.stringify(event));
     const correlationId = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<void>();

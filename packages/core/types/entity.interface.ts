@@ -38,39 +38,23 @@ export type TransitionClaim<T, State> =
       renew?(): Observable<void>;
     };
 
-/** Persistence for entities and atomic receipts. Operations are cold and emit once, including `undefined` for void. */
-export interface IWorkflowEntity<T = any, State = string | number> {
+/**
+ * Persistence port for atomic claims and receipts; creating and loading entities is the app's own job.
+ * Operations are cold and emit once, including `undefined` for void.
+ */
+export interface WorkflowEntity<T = any, State = string | number> {
   /** When configured, new claims must atomically reject cancelled entities. */
   cancellation?: WorkflowCancellationStore;
 
   /**
-   * Creates a new instance of the entity
-   * @returns A new entity instance
-   */
-  create(): Observable<T>;
-
-  /**
-   * Updates the status of an entity
-   * @param entity The entity to update
-   * @param status The new status
-   * @returns The updated entity
-   */
-  update(entity: T, status: State): Observable<T>;
-
-  /**
-   * Loads an entity by its URN
-   * @param urn The unique resource name of the entity
-   * @returns The loaded entity
-   */
-  load(urn: string | number): Observable<T | null>;
-
-  /**
    * Atomically claim exclusive execution for an entity, or return the receipt
-   * for this event ID. Commit must verify ownership, persist the state and
-   * receipt together, and release the claim. Release may only clear its own
-   * claim. A prior owner cannot commit after another worker acquires it.
+   * stored under `receiptKey`. The orchestrator derives the key from the event
+   * name and event ID; treat it as an opaque string. Commit must verify
+   * ownership, persist the state and receipt together, and release the claim.
+   * Release may only clear its own claim. A prior owner cannot commit after
+   * another worker acquires it.
    */
-  claimTransition(urn: string | number, eventId: string): Observable<TransitionClaim<T, State>>;
+  claimTransition(urn: string | number, receiptKey: string): Observable<TransitionClaim<T, State>>;
 
   /**
    * Gets the current status of an entity
@@ -79,13 +63,6 @@ export interface IWorkflowEntity<T = any, State = string | number> {
    */
   status(entity: T): State;
 
-  /**
-   * Gets the URN of an entity
-   * @param entity The entity
-   * @returns The entity's URN
-   */
-  urn(entity: T): string | number;
-
-  /** The definition version the entity was created on; defaults to `1`. Stamp it in `create()`. */
+  /** The definition version the entity was created on; defaults to `1`. Stamp it when the app creates the entity. */
   version?(entity: T): number;
 }

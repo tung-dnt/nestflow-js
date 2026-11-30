@@ -52,8 +52,8 @@ Transitions declare how entities move between states in response to events:
 }
 ```
 
-- `event` — the trigger event name
-- `from` — array of valid source states (supports multiple origins)
+- `event` — the trigger event name, or an array of event names
+- `from` — a source state, or an array of valid source states
 - `to` — the target state
 - `conditions` — optional guard functions (see below)
 

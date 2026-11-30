@@ -3,19 +3,16 @@ import { type } from 'arktype';
 import Joi from 'joi';
 import * as v from 'valibot';
 import { z } from 'zod';
-import { standardSchemaPayloadValidator } from '@/core';
+import { Entity, Payload, standardSchemaPayloadValidator } from '@/core';
 import { RouterService } from '@/core/providers/router.service';
-import type { IWorkflowDefinition, PayloadValidator, WorkflowExecution } from '@/core/types';
-import { arkTypePayloadValidator } from '@/validator/arktype/index';
+import type { WorkflowDefinition, PayloadValidator, WorkflowExecution } from '@/core/types';
 import { joiPayloadValidator } from '@/validator/joi/index';
-import { valibotPayloadValidator } from '@/validator/valibot/index';
-import { zodPayloadValidator } from '@/validator/zod/index';
 import { describe, expect, test } from 'vite-plus/test';
 
 const mockEntityService = { status: (entity: { status: string }) => entity.status };
 const execution: WorkflowExecution = { signal: new AbortController().signal, heartbeat: async () => {} };
 
-const mockDefinition: IWorkflowDefinition<any, string, string> = {
+const mockDefinition: WorkflowDefinition<any, string, string> = {
   name: 'TestWorkflow',
   states: { finals: ['DONE'], idles: ['PENDING'], failed: 'FAILED' },
   transitions: [{ event: 'start', from: ['PENDING'], to: 'ACTIVE' }],
@@ -83,23 +80,29 @@ describe('RouterService – payload validation', () => {
 
   test.each([
     {
-      validator: zodPayloadValidator,
+      name: 'zod',
+      validator: standardSchemaPayloadValidator,
       schema: z
         .string()
         .min(1)
         .transform(async (value) => value.length),
     },
     {
-      validator: valibotPayloadValidator,
+      name: 'valibot',
+      validator: standardSchemaPayloadValidator,
       schema: v.pipe(
         v.string(),
         v.minLength(1),
         v.transform((s) => s.length),
       ),
     },
-    { validator: arkTypePayloadValidator, schema: type('string > 0').pipe((value) => value.length) },
-    { validator: joiPayloadValidator, schema: Joi.string().external((value: string) => value.length) },
-  ])('$validator passes parsed output to the handler and rejects invalid payloads', async ({ validator, schema }) => {
+    {
+      name: 'arktype',
+      validator: standardSchemaPayloadValidator,
+      schema: type('string > 0').pipe((value) => value.length),
+    },
+    { name: 'joi', validator: joiPayloadValidator, schema: Joi.string().external((value: string) => value.length) },
+  ])('$name passes parsed output to the handler and rejects invalid payloads', async ({ validator, schema }) => {
     const router = new RouterService('start', mockEntityService, mockDefinition, validator);
     const target = createHandlerTarget(schema);
     await expect(router.buildParamDecorators(entity, 'abc', target, 'handle', 'event-1', execution)).resolves.toEqual([
@@ -109,12 +112,15 @@ describe('RouterService – payload validation', () => {
     await expect(router.buildParamDecorators(entity, '', target, 'handle', 'event-1', execution)).rejects.toThrow(
       BadRequestException,
     );
-    const wrongSchema = validator === joiPayloadValidator ? z.string() : Joi.string();
-    const wrongTarget = createHandlerTarget(wrongSchema);
-    await expect(
-      router.buildParamDecorators(entity, 'abc', wrongTarget, 'handle', 'event-1', execution),
-    ).rejects.toThrow(BadRequestException);
     await expect(standardSchemaPayloadValidator(schema, 'abc')).resolves.toBe(3);
+  });
+
+  test('the Joi plugin rejects a schema from another library', async () => {
+    const router = new RouterService('start', mockEntityService, mockDefinition, joiPayloadValidator);
+    const target = createHandlerTarget(z.string());
+    await expect(router.buildParamDecorators(entity, 'abc', target, 'handle', 'event-1', execution)).rejects.toThrow(
+      BadRequestException,
+    );
   });
 
   test('rejects unsupported schemas rather than passing the raw payload', async () => {
@@ -169,5 +175,23 @@ describe('RouterService – payload validation', () => {
     const args = await router.buildParamDecorators(entity, rawPayload, target, 'handle', 'event-1', execution);
 
     expect(args).toEqual([{ entity, payload: rawPayload }]);
+  });
+});
+
+describe('RouterService – inherited handlers', () => {
+  test('passes entity and payload as separate arguments when the handler is declared on a base class', async () => {
+    class BaseHandler {
+      async handle(@Entity() _entity: unknown, @Payload() _payload: unknown) {
+        return 'ok';
+      }
+    }
+    class SubHandler extends BaseHandler {}
+
+    const entity = { id: '1', status: 'PENDING' };
+    const payload = { amount: 42 };
+    const router = new RouterService('start', mockEntityService, mockDefinition, null);
+    const args = await router.buildParamDecorators(entity, payload, new SubHandler(), 'handle', 'event-1', execution);
+
+    expect(args).toEqual([entity, payload]);
   });
 });

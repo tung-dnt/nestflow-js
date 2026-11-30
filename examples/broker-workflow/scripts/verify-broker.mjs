@@ -99,7 +99,8 @@ async function verify() {
       try {
         const contender = await firstValueFrom(store.claimTransition(input.urn, 'smoke-lock-contender'));
         assert.deepEqual(contender, { kind: 'busy' });
-        const replay = await firstValueFrom(store.claimTransition(input.urn, input.eventId));
+        const receiptKey = JSON.stringify([input.event, input.eventId]);
+        const replay = await firstValueFrom(store.claimTransition(input.urn, receiptKey));
         assert.equal(replay.kind, 'completed');
       } finally {
         await firstValueFrom(holder.release());

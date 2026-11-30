@@ -3,7 +3,7 @@ import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import { PutCommand, TransactGetCommand, TransactWriteCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { Injectable } from '@nestjs/common';
 import { EntityParser, GetItemCommand } from 'dynamodb-toolbox';
-import type { IWorkflowEntity, TransitionClaim, TransitionReceipt, WorkflowHistoryEntry } from 'nestflow-js/core';
+import type { WorkflowEntity, TransitionClaim, TransitionReceipt, WorkflowHistoryEntry } from 'nestflow-js/core';
 import { createHash, randomUUID } from 'node:crypto';
 import { uuidv7 } from 'uuidv7';
 
@@ -59,7 +59,7 @@ async function readTransition(
 }
 
 @Injectable()
-export class OrderEntityService implements IWorkflowEntity<Order, OrderState> {
+export class OrderEntityService implements WorkflowEntity<Order, OrderState> {
   create(): Observable<Order> {
     return defer(async () => {
       const order: Order = {

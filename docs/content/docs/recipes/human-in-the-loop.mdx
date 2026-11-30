@@ -99,6 +99,8 @@ await lambda.send(new SendDurableExecutionCallbackSuccessCommand({
 
 Send `approved: false` to reject the order. Send only the `event` name and optional `payload`. The adapter derives a stable `eventId` for the callback event. Approval moves the order to `APPROVED` and the `order.ship` transition takes it to `SHIPPED`. Rejection takes it directly to `REJECTED`.
 
+A decision that matches neither guard, for example one without `approved`, leaves the review pending. The adapter waits again for the time left until the original deadline, so rejected decisions never extend the review period. See the [idle deadline](/docs/plugins/durable-lambda#idle-deadline).
+
 Set a per-state timeout or a workflow default if the review should expire in less than 24 hours. See [callback timeout configuration](/docs/plugins/durable-lambda#timeout-configuration).
 
 To move the order to a state such as `EXPIRED` when nobody decides in time, declare `onTimeout` on the idle state and add a transition for that event. The adapter then delivers the timeout event instead of failing the execution. See [idle timeouts](/docs/concepts/states-and-transitions#idle-timeouts).

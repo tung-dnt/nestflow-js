@@ -4,33 +4,26 @@ description: Core interfaces and types used throughout the NestflowJS workflow l
 ---
 
 
-## IWorkflowEntity
+## WorkflowEntity
 
-Entity persistence methods return cold Observables that emit exactly once and complete on success. Errors are reported through the Observable. `status()` and `urn()` are synchronous accessors.
+Entity persistence methods return cold Observables that emit exactly once and complete on success. Errors are reported through the Observable. `status()` and `version()` are synchronous accessors. The engine calls only the methods below. Creating and loading entities is your application's own code.
 
 ### Signature
 
 ```typescript
-interface IWorkflowEntity<T = any, State = string | number> {
-	create(): Observable<T>;
-	load(urn: string | number): Observable<T | null>;
-	update(entity: T, status: State): Observable<T>;
-	claimTransition(urn: string | number, eventId: string): Observable<TransitionClaim<T, State>>;
+interface WorkflowEntity<T = any, State = string | number> {
+	cancellation?: WorkflowCancellationStore;
+	claimTransition(urn: string | number, receiptKey: string): Observable<TransitionClaim<T, State>>;
 	status(entity: T): State;
-	urn(entity: T): string | number;
 	version?(entity: T): number;
 }
 ```
 
 | Method | Returns |
 |--------|---------|
-| `create()` | A new entity. |
-| `load(urn)` | The entity, or `null` if it does not exist. |
-| `update(entity, status)` | The updated entity. The orchestrator does not use this method for transitions. |
-| `claimTransition(urn, eventId)` | The claim or receipt for this delivery. |
+| `claimTransition(urn, receiptKey)` | The claim or receipt for this delivery. `receiptKey` is an opaque string derived from the event name and event ID. |
 | `status(entity)` | The entity's current state. |
-| `urn(entity)` | The entity's identifier. |
-| `version(entity)` | Optional. The workflow definition version the entity was created on. Defaults to `1`. Stamp it in `create()`. |
+| `version(entity)` | Optional. The workflow definition version the entity was created on. Defaults to `1`. Stamp it when your application creates the entity. |
 
 ### TransitionClaim
 
@@ -84,14 +77,14 @@ type TransitionCompletion =
 
 See the [entity service storage requirements](/docs/concepts/entity-service) and the [DynamoDB implementation](https://github.com/tung-dnt/nestflow-js/blob/main/examples/lambda-order-state-machine/src/order/order-entity.service.ts).
 
-## IWorkflowEvent
+## WorkflowEvent
 
 Interface for workflow events.
 
 ### Signature
 
 ```typescript
-interface IWorkflowEvent<T = any> {
+interface WorkflowEvent<T = any> {
 	event: string;
 	workflow?: string;
 	urn: string | number;
@@ -117,7 +110,7 @@ interface IWorkflowEvent<T = any> {
 ### Example
 
 ```typescript
-const event: IWorkflowEvent = {
+const event: WorkflowEvent = {
 	event: 'order.submit',
 	urn: 'order-12345',
 	eventId: 'submit-command-456',
@@ -129,14 +122,14 @@ const event: IWorkflowEvent = {
 };
 ```
 
-## IWorkflowDefinition
+## WorkflowDefinition
 
 Interface for workflow definitions.
 
 ### Signature
 
 ```typescript
-interface IWorkflowDefinition<T, Event, State> {
+interface WorkflowDefinition<T, Event, State> {
   name: string;
   version?: number;
   states: {
@@ -145,7 +138,7 @@ interface IWorkflowDefinition<T, Event, State> {
     failed: State;
   };
   defaultCallbackTimeout?: Duration;
-  transitions: ITransitionEvent<T, Event, State, any>[];
+  transitions: WorkflowTransition<T, Event, State, any>[];
   conditions?: (<P>(entity: T, payload?: P | T | object | string) => boolean)[];
   entityService: string;
 }
@@ -167,7 +160,7 @@ interface IWorkflowDefinition<T, Event, State> {
 ### Example
 
 ```typescript
-const orderWorkflow: IWorkflowDefinition<Order, OrderEvent, OrderStatus> = {
+const orderWorkflow: WorkflowDefinition<Order, OrderEvent, OrderStatus> = {
   name: 'order-workflow',
   states: {
     finals: [OrderStatus.Completed, OrderStatus.Cancelled],
@@ -189,14 +182,14 @@ const orderWorkflow: IWorkflowDefinition<Order, OrderEvent, OrderStatus> = {
 };
 ```
 
-## ITransitionEvent
+## WorkflowTransition
 
 Interface for transition event definitions.
 
 ### Signature
 
 ```typescript
-interface ITransitionEvent<T, Event, State = string, P = unknown> {
+interface WorkflowTransition<T, Event, State = string, P = unknown> {
   event: Event;
   from: State[];
   to: State;
@@ -225,15 +218,14 @@ interface ITransitionEvent<T, Event, State = string, P = unknown> {
 }
 ```
 
-## IBackoffRetryConfig
+## BackoffRetryConfig
 
 Interface for retry configuration with backoff strategies.
 
 ### Signature
 
 ```typescript
-interface IBackoffRetryConfig {
-  handler: string;
+interface BackoffRetryConfig {
   maxAttempts: number;
   strategy?: RetryStrategy;
   initialDelay?: number;
@@ -245,7 +237,6 @@ interface IBackoffRetryConfig {
 
 ### Properties
 
-- `handler`: Name of the handler method (required)
 - `maxAttempts`: Positive safe integer. Maximum total attempts, including the initial attempt.
 - `strategy?`: Backoff strategy from the `RetryStrategy` enum (defaults to `EXPONENTIAL_JITTER`)
 - `initialDelay?`: Initial delay in milliseconds (defaults to 1000)
@@ -270,8 +261,7 @@ enum RetryStrategy {
 ### Example
 
 ```typescript
-const retryConfig: IBackoffRetryConfig = {
-	handler: 'processPayment',
+const retryConfig: BackoffRetryConfig = {
 	maxAttempts: 5,
 	strategy: RetryStrategy.EXPONENTIAL_JITTER,
 	initialDelay: 1000,
@@ -358,26 +348,18 @@ Provided via the `payloadValidator` option in `WorkflowModule.register()`.
 ### Example
 
 ```typescript
-import { WorkflowModule } from 'nestflow-js/core';
-import { zodPayloadValidator } from '@nestflow-js/validator-zod';
+import { WorkflowModule, standardSchemaPayloadValidator } from 'nestflow-js/core';
 
 WorkflowModule.register({
   entities: [orderEntityProvider],
   workflows: [OrderWorkflow],
-  payloadValidator: zodPayloadValidator,
+  payloadValidator: standardSchemaPayloadValidator,
 });
 ```
 
-Install the plugin and its schema library:
+`standardSchemaPayloadValidator` validates any [Standard Schema](https://standardschema.dev) v1 schema, including Zod 4, Valibot 1, and ArkType 2. Install the schema library; no plugin package is needed.
 
-| npm package | Peer library | Export |
-| --- | --- | --- |
-| `@nestflow-js/validator-zod` | `zod` 4 | `zodPayloadValidator` |
-| `@nestflow-js/validator-valibot` | `valibot` 1 | `valibotPayloadValidator` |
-| `@nestflow-js/validator-arktype` | `arktype` 2 | `arkTypePayloadValidator` |
-| `@nestflow-js/validator-joi` | `joi` 18 | `joiPayloadValidator` |
-
-If handlers in the same module mix schema libraries, use `standardSchemaPayloadValidator` from `nestflow-js/core` for Standard Schema v1 schemas. For other formats, supply a custom `payloadValidator`.
+Joi schemas use the `@nestflow-js/validator-joi` package with the `joi` 18 peer library. Import `joiPayloadValidator` from it. For other formats, supply a custom `payloadValidator`.
 
 ## WorkflowExecution
 
@@ -404,34 +386,6 @@ interface PayloadCodec {
 ```
 
 `decode(encode(value))` must equal `value`. Register the codec under `WORKFLOW_PAYLOAD_CODEC` from `nestflow-js/core`. See [payload codec](/docs/api-reference/workflow-module#payload-codec).
-
-## TEither
-
-A true mutually exclusive union type. Unlike a standard `T | U`, this type prevents accidentally mixing properties from both types in a single value.
-
-### Signature
-
-```typescript
-type TEither<T, U> = (TWithout<T, U> & U) | (TWithout<U, T> & T);
-```
-
-`TWithout<T, U>` marks all keys present in `T` but absent from `U` as `never`, ensuring that when one branch of the union is chosen, properties from the other branch cannot be set.
-
-### Example
-
-```typescript
-type CreateAction = { type: 'create'; initialData: object };
-type UpdateAction = { type: 'update'; entityId: string };
-
-type Action = TEither<CreateAction, UpdateAction>;
-
-// Valid
-const a: Action = { type: 'create', initialData: {} };
-const b: Action = { type: 'update', entityId: '123' };
-
-// Type error: cannot mix properties from both types
-const c: Action = { type: 'create', initialData: {}, entityId: '123' }; // Error
-```
 
 ## Related
 

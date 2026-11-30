@@ -7,6 +7,8 @@ export interface TransitionTelemetryContext {
   workflow: string;
   event: string;
   attempt: number;
+  urn: string | number;
+  eventId: string;
 }
 
 export type TransitionLog = TransitionTelemetryContext &

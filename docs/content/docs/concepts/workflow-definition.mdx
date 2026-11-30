@@ -62,7 +62,7 @@ export class OrderWorkflow {
 | `states.finals` | `State[]` | Terminal states — reaching one ends the workflow |
 | `states.idles` | `IdleStateEntry<State, Event>[]` | Idle states — workflow pauses for external input |
 | `states.failed` | `State` | Error fallback state |
-| `transitions` | `ITransitionEvent[]` | Allowed state transitions |
+| `transitions` | `WorkflowTransition[]` | Allowed state transitions |
 | `conditions` | `Function[]` | Optional pure guards that apply to every transition |
 | `defaultCallbackTimeout` | `Duration` | Default timeout for idle/no_transition waits |
 | `entityService` | `string` | NestJS DI token for the entity service |
@@ -92,7 +92,7 @@ export class OrderWorkflowV1 {}
 export class OrderWorkflowV2 {}
 ```
 
-The orchestrator asks the entity service for `version(entity)` and runs the class with that version. The default is `1`. Stamp the current version in `create()`, so new entities start on the newest class and old ones finish on theirs. An event that reaches an entity whose version has no handler for it fails with `UnknownWorkflowEventException`.
+The orchestrator asks the entity service for `version(entity)` and runs the class with that version. The default is `1`. Stamp the current version when you create the entity, so new entities start on the newest class and old ones finish on theirs. An event that reaches an entity whose version has no handler for it fails with `UnknownWorkflowEventException`.
 
 ## Module Registration
 

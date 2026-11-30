@@ -6,7 +6,7 @@
  *
  * @example
  * ```typescript
- * const event: IWorkflowEvent = {
+ * const event: WorkflowEvent = {
  *   event: 'order.submit',
  *   urn: 'order-123',
  *   eventId: 'message-123',
@@ -15,7 +15,7 @@
  * };
  * ```
  */
-export interface IWorkflowEvent<T = any> {
+export interface WorkflowEvent<T = any> {
   /** Event name that matches a transition's `event` field. */
   event: string;
   /** Workflow name; required only when several workflows handle the same event name. */

@@ -1,8 +1,8 @@
 import { type DynamicModule, Module, type Provider } from '@nestjs/common';
 import { DiscoveryModule } from '@nestjs/core';
-import { OrchestratorService, StateRouterHelperFactory } from '@/core';
+import { OrchestratorService, RouterFactory } from '@/core';
 
-import type { IWorkflowEntity } from './types';
+import type { WorkflowEntity } from './types';
 import { type PayloadValidator, WORKFLOW_PAYLOAD_VALIDATOR } from './types';
 
 /**
@@ -10,7 +10,7 @@ import { type PayloadValidator, WORKFLOW_PAYLOAD_VALIDATOR } from './types';
  *
  * Call {@link WorkflowModule.register} to supply entity services, workflow
  * classes, and any extra providers. The module sets up {@link OrchestratorService}
- * and the {@link StateRouterHelperFactory} automatically.
+ * and the {@link RouterFactory} automatically.
  *
  * @example
  * ```typescript
@@ -31,7 +31,7 @@ export class WorkflowModule {
    * Register workflows with the module.
    *
    * @param options.imports   - Additional NestJS modules to import
-   * @param options.entities  - Providers for {@link IWorkflowEntity} implementations (keyed by injection token)
+   * @param options.entities  - Providers for {@link WorkflowEntity} implementations (keyed by injection token)
    * @param options.workflows - Workflow classes decorated with {@link Workflow}
    * @param options.providers - Extra providers to include in the module
    * Register a `WorkflowTelemetry` provider under `WORKFLOW_TELEMETRY` in `providers`,
@@ -39,7 +39,7 @@ export class WorkflowModule {
    */
   static register(options: {
     imports?: any[];
-    entities: Provider<IWorkflowEntity>[];
+    entities: Provider<WorkflowEntity>[];
     workflows: Provider[];
     providers?: Provider[];
     /** Optional validation function for `@Payload(schema)` decorated parameters. */
@@ -52,7 +52,7 @@ export class WorkflowModule {
       ...workflows,
       ...(extraProviders ?? []),
       { provide: WORKFLOW_PAYLOAD_VALIDATOR, useValue: payloadValidator ?? null },
-      StateRouterHelperFactory,
+      RouterFactory,
       OrchestratorService,
     ];
 

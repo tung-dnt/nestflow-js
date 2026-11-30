@@ -1,5 +1,5 @@
 import { firstValueFrom, type Observable, defer, ignoreElements, of, map, throwError } from 'rxjs';
-import { DurableLambdaEventHandler, type DurableWorkflowEvent } from '@/adapter';
+import { createDurableLambdaHandler, type DurableWorkflowEvent } from '@/adapter';
 import {
   EventId,
   OnEvent,
@@ -11,8 +11,8 @@ import {
   WorkflowModule,
   WORKFLOW_HISTORY,
   WORKFLOW_TELEMETRY,
-  type IWorkflowDefinition,
-  type IWorkflowEvent,
+  type WorkflowDefinition,
+  type WorkflowEvent,
   type PayloadValidator,
   type TransitionCompletion,
   type TransitionLog,
@@ -31,14 +31,14 @@ import { createWorkflowEvent } from '../e2e/fixtures/test-helpers';
 
 type State = 'pending' | 'review' | 'done' | 'failed' | 0;
 type Entity = { id: string; state: State };
-type Definition = IWorkflowDefinition<Entity, string, State>;
+type Definition = WorkflowDefinition<Entity, string, State>;
 
 const orderUrn = 'order-a';
 const eventName = 'order.advance';
 const approveEventName = 'order.approve';
 const advance = (from: State, to: State) => ({ from: [from], to, event: eventName });
 
-function durableInput({ urn, event, eventId }: IWorkflowEvent<unknown>): DurableWorkflowEvent {
+function durableInput({ urn, event, eventId }: WorkflowEvent<unknown>): DurableWorkflowEvent {
   return { urn, initialEvent: event, eventId };
 }
 
@@ -93,7 +93,7 @@ describe('Workflow transition regressions', () => {
     })
     class OrderWorkflow {
       @OnEvent(eventName)
-      @WithRetry({ handler: 'advance', maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 1000 })
+      @WithRetry({ maxAttempts: 3, strategy: RetryStrategy.FIXED, initialDelay: 1000 })
       async advance(@Payload({}) _payload: unknown, @EventId() deliveryId: string) {
         return handle(deliveryId);
       }
@@ -269,11 +269,21 @@ describe('Workflow transition regressions', () => {
           workflow: 'OrderWorkflow',
           event: eventName,
           attempt: 0,
+          urn: orderUrn,
+          eventId: event.eventId,
           from: 'pending',
           to: 'done',
           outcome: 'applied',
         },
-        { kind: 'receipt_replayed', workflow: 'OrderWorkflow', event: eventName, attempt: 0, outcome: 'applied' },
+        {
+          kind: 'receipt_replayed',
+          workflow: 'OrderWorkflow',
+          event: eventName,
+          attempt: 0,
+          urn: orderUrn,
+          eventId: event.eventId,
+          outcome: 'applied',
+        },
       ]);
       expect(traces.map((trace) => trace.outcome)).toEqual(['final', 'final']);
       expect(JSON.stringify(traces)).not.toContain('private-telemetry-payload');
@@ -620,27 +630,30 @@ describe('Workflow transition regressions', () => {
       expect(await firstValueFrom(orchestrator.transitAttempt(event))).toEqual({ status: 'retry', delayMs: 1000 });
     });
 
-    test('rejects an eventId already used for a different event on the entity', async () => {
-      let approvals = 0;
+    test('runs two different events that share an eventId on one entity', async () => {
+      const ran: string[] = [];
       const { app, event, orchestrator } = await createWorkflow({
         transitions: [advance('pending', 'review'), { from: ['review'], to: 'done', event: approveEventName }],
         idles: ['review'],
-        history: { list: () => of({ entries: [] }) },
+        handle: async () => {
+          ran.push(eventName);
+        },
         handleApprove: async () => {
-          approvals++;
+          ran.push(approveEventName);
         },
       });
       await app.init();
 
       expect(await firstValueFrom(orchestrator.transit(event))).toMatchObject({ status: 'idle', state: 'review' });
-      const reused = firstValueFrom(orchestrator.transit({ ...event, event: approveEventName }));
-      await expect(reused).rejects.toBeInstanceOf(BadRequestException);
-      await expect(reused).rejects.toThrow(eventName);
-      expect(approvals).toBe(0);
+      expect(await firstValueFrom(orchestrator.transit({ ...event, event: approveEventName }))).toEqual({
+        status: 'final',
+        state: 'done',
+      });
+      expect(ran).toEqual([eventName, approveEventName]);
     });
   });
 
-  describe('DurableLambdaEventHandler', () => {
+  describe('createDurableLambdaHandler', () => {
     test('retries a transient handler failure from its original state', async () => {
       const seenEventIds: string[] = [];
       const { app, event, store } = await createWorkflow({
@@ -650,7 +663,7 @@ describe('Workflow transition regressions', () => {
         },
       });
       await app.init();
-      const run = DurableLambdaEventHandler(app, mockWithDurableExecution);
+      const run = createDurableLambdaHandler(app, mockWithDurableExecution);
 
       await expect(run(durableInput(event), new MockDurableContext())).resolves.toMatchObject({ state: 'done' });
       expect(seenEventIds).toEqual([event.eventId, event.eventId]);
@@ -680,7 +693,7 @@ describe('Workflow transition regressions', () => {
         ),
       );
       await app.init();
-      const run = DurableLambdaEventHandler(app, mockWithDurableExecution);
+      const run = createDurableLambdaHandler(app, mockWithDurableExecution);
 
       await expect(run(durableInput(event), new MockDurableContext())).rejects.toMatchObject({
         cause: handlerError,
@@ -705,7 +718,7 @@ describe('Workflow transition regressions', () => {
         },
       });
       await app.init();
-      const run = DurableLambdaEventHandler(app, mockWithDurableExecution);
+      const run = createDurableLambdaHandler(app, mockWithDurableExecution);
 
       await expect(run(durableInput(event), new MockDurableContext())).rejects.toBe(lastError);
       expect(attemptsAtFailure).toEqual([3]);
@@ -723,7 +736,7 @@ describe('Workflow transition regressions', () => {
       });
       await app.init();
       const second = await firstValueFrom(store.create('order-b'));
-      const run = DurableLambdaEventHandler(app, mockWithDurableExecution);
+      const run = createDurableLambdaHandler(app, mockWithDurableExecution);
 
       const firstRun = run(durableInput(event), new MockDurableContext());
       await started.promise;

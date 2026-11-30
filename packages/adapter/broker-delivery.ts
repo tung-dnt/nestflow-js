@@ -1,4 +1,4 @@
-import { durationToMs, type IWorkflowEvent } from '@/core';
+import { durationToMs, type WorkflowEvent } from '@/core';
 import { StaleTimeoutException } from '@/exception/stale-timeout.exception';
 import { RedeliveryExhaustedException } from '@/exception/redelivery-exhausted.exception';
 import { RetryExhaustedException } from '@/exception/retry-exhausted.exception';
@@ -9,7 +9,7 @@ import { InvalidWorkflowMessageError, type WorkflowMessageResult } from './messa
 export type WorkflowConsumer = (raw: unknown) => Promise<WorkflowMessageResult>;
 
 /** App-owned delayed delivery (a delay queue, scheduled enqueue, Cloud Tasks, EventBridge Scheduler). */
-export type PublishDelayed = (event: IWorkflowEvent<unknown>, delayMs: number) => Promise<void>;
+export type PublishDelayed = (event: WorkflowEvent<unknown>, delayMs: number) => Promise<void>;
 
 /** Redelivering these to the same deployment cannot change the outcome, so they go to the dead-letter target. */
 export function isPermanentDeliveryError(error: unknown): boolean {
@@ -30,7 +30,7 @@ export function isPermanentDeliveryError(error: unknown): boolean {
  */
 export async function deliverWorkflowMessage(
   consume: WorkflowConsumer,
-  publish: (event: IWorkflowEvent<unknown>) => Promise<void>,
+  publish: (event: WorkflowEvent<unknown>) => Promise<void>,
   publishDelayed: PublishDelayed,
   raw: unknown,
 ): Promise<void> {

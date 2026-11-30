@@ -33,7 +33,6 @@ import { UnretriableException } from 'nestflow-js/exception';
 
 @OnEvent('payment.authorized')
 @WithRetry({
-	handler: 'handleAuthorized',
 	maxAttempts: 3,
 	strategy: RetryStrategy.EXPONENTIAL_JITTER,
 	initialDelay: 500,
@@ -51,7 +50,6 @@ async handleAuthorized(@Entity() payment: Payment, @EventId() eventId: string) {
 
 @OnEvent('payment.captured')
 @WithRetry({
-	handler: 'handleCaptured',
 	maxAttempts: 3,
 	strategy: RetryStrategy.EXPONENTIAL,
 	initialDelay: 500,
@@ -107,5 +105,5 @@ If authorization succeeds, the workflow waits in `CAPTURING`. Submit `{ event: '
 
 - [Retry and Error Handling guide](/docs/recipes/retry-and-error-handling)
 - [@WithRetry decorator](/docs/api-reference/decorators#withretry)
-- [IBackoffRetryConfig](/docs/api-reference/interfaces#ibackoffretryconfig)
+- [BackoffRetryConfig](/docs/api-reference/interfaces#backoffretryconfig)
 - [Durable Lambda retries](/docs/plugins/durable-lambda#retry-integration)

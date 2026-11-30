@@ -79,7 +79,6 @@ export class PaymentWorkflow {
 
   @OnEvent(PaymentEvent.AUTHORIZED)
   @WithRetry({
-    handler: PAYMENT_RETRY_HANDLER_TOKEN,
     maxAttempts: 3,
     strategy: 'exponential_jitter' as any,
     initialDelay: 100,
@@ -105,7 +104,6 @@ export class PaymentWorkflow {
 
   @OnEvent(PaymentEvent.CAPTURED)
   @WithRetry({
-    handler: PAYMENT_RETRY_HANDLER_TOKEN,
     maxAttempts: 3,
     strategy: 'exponential' as any,
     initialDelay: 100,

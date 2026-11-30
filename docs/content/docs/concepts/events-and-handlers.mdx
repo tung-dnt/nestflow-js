@@ -6,7 +6,7 @@ description: Events trigger state transitions. Handlers run your business logic 
 
 ## Event identity
 
-Every [`IWorkflowEvent`](/docs/api-reference/interfaces#iworkflowevent) has an `eventId`. Reuse the ID for retries and redeliveries of the same event. Never reuse it for a different event on the same entity. Auto-continuations have their own stable IDs, supplied in `nextEvent`.
+Every [`WorkflowEvent`](/docs/api-reference/interfaces#workflowevent) has an `eventId`. Reuse the ID for retries and redeliveries of the same event. Never reuse it for a different event on the same entity. Auto-continuations have their own stable IDs, supplied in `nextEvent`.
 
 ## @OnEvent
 
@@ -21,7 +21,7 @@ async onSubmit(@Entity() order: Order) {
 
 The orchestrator stores the handler output in the transition receipt and returns it as `output` on the [transit result](/docs/api-reference/adapters#transitresult). A replay from the receipt returns the same value. If the workflow continues automatically, the output becomes the next event's payload. Return only serializable data that is safe to persist.
 
-**Constraint:** One workflow class, identified by its `name` and `version`, has one handler per event name. A duplicate throws at startup. Different workflows can handle the same event name. Set [`workflow`](/docs/api-reference/interfaces#iworkflowevent) on the event to pick one. Without it, an event that several workflows handle fails with `UnknownWorkflowEventException`. Automatic continuations and timeout events set `workflow` for you.
+**Constraint:** One workflow class, identified by its `name` and `version`, has one handler per event name. A duplicate throws at startup. Different workflows can handle the same event name. Set [`workflow`](/docs/api-reference/interfaces#workflowevent) on the event to pick one. Without it, an event that several workflows handle fails with `UnknownWorkflowEventException`. Automatic continuations and timeout events set `workflow` for you.
 
 ## Parameter Injection
 

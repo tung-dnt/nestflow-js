@@ -1,4 +1,4 @@
-import type { IWorkflowEvent } from '@/core';
+import type { WorkflowEvent } from '@/core';
 import {
   deliverWorkflowMessage,
   isPermanentDeliveryError,
@@ -21,7 +21,7 @@ export interface AzureServiceBusAdapterOptions {
 }
 
 export interface AzureServiceBusAdapter {
-  publish: (event: IWorkflowEvent<unknown>) => Promise<void>;
+  publish: (event: WorkflowEvent<unknown>) => Promise<void>;
   trigger: {
     connection: string;
     queueName: string;
@@ -42,7 +42,7 @@ export function createAzureServiceBusAdapter({
 }: AzureServiceBusAdapterOptions): AzureServiceBusAdapter {
   const decoder = new TextDecoder('utf-8', { fatal: true });
 
-  async function publish(event: IWorkflowEvent<unknown>): Promise<void> {
+  async function publish(event: WorkflowEvent<unknown>): Promise<void> {
     await sender.sendMessages({ body: Buffer.from(JSON.stringify(event)), contentType: 'application/json' });
   }
 

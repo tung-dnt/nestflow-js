@@ -1,4 +1,4 @@
-import type { IBackoffRetryConfig } from '../types';
+import type { BackoffRetryConfig } from '../types';
 
 /** @internal Base metadata key for retry configuration. */
 const WITH_RETRY_KEY = 'workflow:retry';
@@ -12,7 +12,7 @@ export const getRetryKey = (propertyKey: string) => `${WITH_RETRY_KEY}:${propert
 /**
  * Method decorator that attaches retry configuration to a workflow handler.
  *
- * When an adapter (e.g. {@link DurableLambdaEventHandler}) executes the
+ * When an adapter (e.g. {@link createDurableLambdaHandler}) executes the
  * transition, it reads this metadata and wraps the call with automatic
  * retries using the specified backoff strategy.
  *
@@ -22,7 +22,6 @@ export const getRetryKey = (propertyKey: string) => `${WITH_RETRY_KEY}:${propert
  * ```typescript
  * @OnEvent('order.process')
  * @WithRetry({
- *   handler: 'onProcess',
  *   maxAttempts: 3,
  *   strategy: RetryStrategy.EXPONENTIAL_JITTER,
  *   initialDelay: 500,
@@ -32,7 +31,7 @@ export const getRetryKey = (propertyKey: string) => `${WITH_RETRY_KEY}:${propert
  * }
  * ```
  */
-export function WithRetry(config: IBackoffRetryConfig) {
+export function WithRetry(config: BackoffRetryConfig) {
   return (_target: any, propertyKey: string, descriptor: PropertyDescriptor) => {
     Reflect.defineMetadata(getRetryKey(propertyKey), config, descriptor.value);
     return descriptor;

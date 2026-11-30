@@ -35,7 +35,7 @@ export interface Order {
 
 ## 2. Create an Entity Service
 
-Create `order-entity.service.ts`. The adapter owns claims and receipts. Your service chooses the initial state and ID.
+Create `order-entity.service.ts`. The adapter owns claims and receipts. Your service chooses the initial state and ID. The `create()` method is this app's own helper, not part of `WorkflowEntity`; the engine only claims and commits.
 
 ```typescript
 import { randomUUID } from 'node:crypto';

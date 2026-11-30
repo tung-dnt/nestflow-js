@@ -1,7 +1,7 @@
 import { type Observable, defer } from 'rxjs';
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
-import type { IWorkflowEntity, TransitionClaim, TransitionReceipt, WorkflowHistoryEntry } from 'nestflow-js/core';
+import type { WorkflowEntity, TransitionClaim, TransitionReceipt, WorkflowHistoryEntry } from 'nestflow-js/core';
 import pg, { type PoolClient } from 'pg';
 
 import type { Order, OrderState } from './order.workflow.js';
@@ -56,7 +56,7 @@ async function readReceipt(
 }
 
 @Injectable()
-export class PostgresOrderStore implements IWorkflowEntity<Order, OrderState>, OnApplicationShutdown {
+export class PostgresOrderStore implements WorkflowEntity<Order, OrderState>, OnApplicationShutdown {
   private readonly pool;
 
   constructor() {
