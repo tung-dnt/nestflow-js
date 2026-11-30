@@ -1,3 +1,19 @@
+## v0.5.0
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.4.0...v0.5.0)
+
+### 💅 Refactors
+
+- **core:** ⚠️  Split the workflow registry out of the orchestrator and tighten failure handling ([e208979](https://github.com/tung-dnt/nestflow-js/commit/e208979))
+
+#### ⚠️ Breaking Changes
+
+- **core:** ⚠️  Split the workflow registry out of the orchestrator and tighten failure handling ([e208979](https://github.com/tung-dnt/nestflow-js/commit/e208979))
+
+### ❤️ Contributors
+
+- Tung-dnt <tungdnt779901@gmail.com>
+
 ## v0.4.0
 
 [compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.3.0...v0.4.0)
