@@ -1,3 +1,15 @@
+## v0.5.1
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.0...v0.5.1)
+
+### 📦 Build
+
+- **deps:** Batch the pending Dependabot updates ([#21](https://github.com/tung-dnt/nestflow-js/pull/21))
+
+### ❤️ Contributors
+
+- Tung_dnt ([@tung-dnt](https://github.com/tung-dnt))
+
 ## v0.5.0
 
 [compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.4.0...v0.5.0)
