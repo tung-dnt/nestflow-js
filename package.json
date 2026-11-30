@@ -1,6 +1,6 @@
 {
   "name": "nestflow-js",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "private": false,
   "packageManager": "pnpm@12.23.0",
   "description": "Workflow and state machine for NestJS",

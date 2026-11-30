@@ -1,3 +1,25 @@
+## v0.5.6
+
+[compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.5...v0.5.6)
+
+### 📖 Documentation
+
+- Redesign the landing page around a live workflow demo and runtime adapters ([535a635](https://github.com/tung-dnt/nestflow-js/commit/535a635))
+- Change the adapters heading to "One workflow class. Run everywhere." ([997d1bc](https://github.com/tung-dnt/nestflow-js/commit/997d1bc))
+
+### 📦 Build
+
+- **deps:** Bump @aws/durable-execution-sdk-js and @aws/durable-execution-sdk-js-testing ([24d9ac0](https://github.com/tung-dnt/nestflow-js/commit/24d9ac0))
+
+### 🤖 CI
+
+- **release:** Run one release at a time and match the version on npm ([f028d5a](https://github.com/tung-dnt/nestflow-js/commit/f028d5a))
+
+### ❤️ Contributors
+
+- Tung-dnt <tungdnt779901@gmail.com>
+- Claude <noreply@anthropic.com>
+
 ## v0.5.5
 
 [compare changes](https://github.com/tung-dnt/nestflow-js/compare/v0.5.4...v0.5.5)
