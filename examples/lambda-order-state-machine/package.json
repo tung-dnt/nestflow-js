@@ -23,7 +23,7 @@
     "@aws-sdk/client-dynamodb": "^3.958.0",
     "@aws-sdk/client-lambda": "^3.1177.0",
     "@aws-sdk/lib-dynamodb": "^3.958.0",
-    "@aws/durable-execution-sdk-js": "3.2.0",
+    "@aws/durable-execution-sdk-js": "3.3.0",
     "@nestjs/common": "^12.6.2",
     "@nestjs/core": "^12.6.2",
     "@nestjs/platform-express": "^12.6.2",
@@ -37,8 +37,8 @@
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.159",
-    "@types/node": "26.6.11",
-    "aws-cdk": "2.1149.0",
+    "@types/node": "26.6.12",
+    "aws-cdk": "2.1151.0",
     "aws-cdk-lib": "^2.180.0",
     "constructs": "^10.4.0"
   },
